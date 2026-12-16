@@ -1,1751 +1,559 @@
 /**
- * 红杉树 · 小红本英语 · 宁马双城（南京 + 马鞍山）大中小学与 76 家分店图谱
- * World-Class Interactive Cartography, Enrollment Analytics & Site-Selection Engine
+ * 红杉树 · 小红本英语 · 宁马双城大中小学与 76 家分店战略图谱 (Ultra-Fast GPU-Filtered Controller)
  */
-
 import {
-  buildSpatialIndex,
-  createCurvedArc,
-  createGeodesicCircle,
-  destinationPoint,
-  formatDist,
-  formatStudents,
-  formatStudentsCompact,
-  haversineKm,
-  parseCSV,
-  primaryStageBucket,
-  schoolMatchesStages,
-} from "./geo_math.js";
-import { buildMapStyle, PALETTES, registerCartographicIcons } from "./map_style.js";
-import { composeAtlasPoster } from "./exporter.js";
+  BASIS_LABELS, buildMapStyle, buildSpatialIndex, COMM_KINDS, composePoster, curvedArc,
+  destPt, fetchGzipJson, fmtDist, fmtStu, fmtStuS, geoCircle, haversineKm, PALETTES,
+  parseCSV, registerIcons, STAGE_LABELS, STAGES,
+} from "./core.js";
 
-// =============================================================================
-// Global Application State
-// =============================================================================
-const state = {
-  config: null,
-  districtsGeo: null,
-  maskGeo: null,
-  outlineGeo: null,
-  schools: [],
-  communities: [],
-  stores: [],
-  spatial: null,
-
-  theme: "light",
-  mode: "ops", // 'ops' | 'showcase'
-  selectedCity: "all", // 'all' | '南京市' | '马鞍山市'
-  selectedDistrict: "",
-  useOnlineTiles: true,
-
-  layers: {
-    stores: true,
-    primary: true,
-    middle: true,
-    high: true,
-    university: true,
-    communities: true,
-  },
-
-  radiusKm: 3,
-  showAllRings: false,
-  highlightGaps: false,
-
-  selectedStore: null,
-  selectedSchool: null,
-
-  simActive: false,
-  candidates: [],
-
-  rulerActive: false,
-  rulerPoints: [],
-
-  exportRatio: "16:9",
-  exportScale: 2,
-  exportFrame: true,
-
-  searchIndex: -1,
-  searchResults: [],
-};
-
-let map = null;
-let hoverPopup = null;
-let hoveredDistrictId = null;
-
-// =============================================================================
-// DOM References
-// =============================================================================
 const $ = (id) => document.getElementById(id);
-const dom = {
-  brandLogoImg: $("brandLogoImg"),
-  atlasSubtitle: $("atlasSubtitle"),
-  modeOpsBtn: $("modeOpsBtn"),
-  modeShowcaseBtn: $("modeShowcaseBtn"),
-  openExportBtn: $("openExportBtn"),
-  themeToggleBtn: $("themeToggleBtn"),
-
-  sidebar: $("sidebar"),
-  sidebarToggleBtn: $("sidebarToggleBtn"),
-  citySwitch: $("citySwitch"),
-
-  searchInput: $("searchInput"),
-  searchClearBtn: $("searchClearBtn"),
-  searchKbd: $("searchKbd"),
-  searchDropdown: $("searchDropdown"),
-
-  statStores: $("statStores"),
-  statSchools: $("statSchools"),
-  statCoverage: $("statCoverage"),
-  statCoverageLabel: $("statCoverageLabel"),
-  statStudents: $("statStudents"),
-
-  cntStores: $("cntStores"),
-  cntPrimary: $("cntPrimary"),
-  cntMiddle: $("cntMiddle"),
-  cntHigh: $("cntHigh"),
-  cntUniv: $("cntUniv"),
-  cntComm: $("cntComm"),
-  resetFiltersBtn: $("resetFiltersBtn"),
-
-  radiusPills: $("radiusPills"),
-  coveredStudentsSub: $("coveredStudentsSub"),
-  allRingsToggle: $("allRingsToggle"),
-  gapHighlightToggle: $("gapHighlightToggle"),
-  gapCountSub: $("gapCountSub"),
-  simSiteBtn: $("simSiteBtn"),
-  simSiteBtnText: $("simSiteBtnText"),
-
-  districtTableBody: $("districtTableBody"),
-  clearDistrictBtn: $("clearDistrictBtn"),
-  showcaseCampusList: $("showcaseCampusList"),
-  showcaseAllCityBtn: $("showcaseAllCityBtn"),
-
-  stageBanner: $("stageBanner"),
-  stageBannerText: $("stageBannerText"),
-  stageBannerClearBtn: $("stageBannerClearBtn"),
-
-  inspector: $("inspector"),
-  inspectorStripe: $("inspectorStripe"),
-  inspectorKicker: $("inspectorKicker"),
-  inspectorTitle: $("inspectorTitle"),
-  inspectorSub: $("inspectorSub"),
-  inspectorBody: $("inspectorBody"),
-  inspectorCloseBtn: $("inspectorCloseBtn"),
-
-  legendGapItem: $("legendGapItem"),
-  zoomInBtn: $("zoomInBtn"),
-  zoomOutBtn: $("zoomOutBtn"),
-  resetViewBtn: $("resetViewBtn"),
-  rulerBtn: $("rulerBtn"),
-
-  exportModal: $("exportModal"),
-  exportCloseBtn: $("exportCloseBtn"),
-  exportPreviewImg: $("exportPreviewImg"),
-  exportTitleInput: $("exportTitleInput"),
-  exportRatioGrid: $("exportRatioGrid"),
-  exportScalePills: $("exportScalePills"),
-  exportFrameToggle: $("exportFrameToggle"),
-  exportStatus: $("exportStatus"),
-  exportRefreshBtn: $("exportRefreshBtn"),
-  exportDownloadBtn: $("exportDownloadBtn"),
+const S = {
+  title: "", sub: "", bb: null, districts: [], districtsGeo: null, maskGeo: null, outlineGeo: null,
+  schools: [], communities: [], stores: [], spatial: null,
+  theme: "light", mode: "ops", city: "all", district: "", online: true,
+  layers: { stores: true, primary: true, middle: true, high: true, university: true, communities: true },
+  radiusKm: 3, allRings: false, gaps: false, selStore: null, selSchool: null,
+  sim: false, cands: [], ruler: false, rPts: [],
+  exRatio: "16:9", exScale: 2, exFrame: true, sIdx: -1, sRes: [],
 };
 
-// =============================================================================
-// Data Loading
-// =============================================================================
-async function loadAllData() {
-  const [cfgRes, distRes, maskRes, outRes, schRes, comRes, stoRes] = await Promise.all([
-    fetch("data/config.json"),
-    fetch("data/districts.geojson"),
-    fetch("data/mask.geojson"),
-    fetch("data/outline.geojson"),
-    fetch("data/schools.csv"),
-    fetch("data/communities.csv"),
-    fetch("data/stores.csv"),
+let map = null, popup = null, hovId = null, mapReady = false, dataReady = false;
+
+const inScope = (x) => (S.city === "all" || x.city === S.city) && (!S.district || x.district === S.district);
+const stageOk = (st) =>
+  st === "primary" ? S.layers.primary : st === "middle" ? S.layers.middle : st === "high" ? S.layers.high :
+  st === "university" ? S.layers.university : st === "nine_year" ? (S.layers.primary || S.layers.middle) :
+  st === "complete_middle" ? (S.layers.middle || S.layers.high) : (S.layers.primary || S.layers.middle || S.layers.high);
+
+const stageCls = (st) =>
+  st === "university" ? "stage-pill--univ" : (st === "primary" || st === "nine_year") ? "stage-pill--primary" :
+  (st === "middle" || st === "complete_middle") ? "stage-pill--middle" : "stage-pill--high";
+
+/** Decode ultra-compact atlas.json.gz + editable stores.csv */
+async function loadData() {
+  const [atlas, storeCsv] = await Promise.all([
+    fetchGzipJson("data/atlas.json.gz"),
+    fetch("data/stores.csv").then((r) => r.text()),
   ]);
+  S.title = atlas.title; S.sub = atlas.sub; S.bb = atlas.bb;
+  $("exportTitleInput").value = atlas.title;
 
-  state.config = await cfgRes.json();
-  state.districtsGeo = await distRes.json();
-  state.maskGeo = await maskRes.json();
-  state.outlineGeo = await outRes.json();
-
-  state.districtsGeo.features.forEach((f, idx) => {
-    f.id = idx + 1;
-  });
-
-  state.schools = parseCSV(await schRes.text())
-    .map((r) => ({
-      ...r,
-      lng: parseFloat(r.lng),
-      lat: parseFloat(r.lat),
-      students: parseInt(r.students, 10) || 0,
-      bucket: primaryStageBucket(r.stage),
-    }))
-    .filter((s) => Number.isFinite(s.lng) && Number.isFinite(s.lat));
-
-  state.communities = parseCSV(await comRes.text())
-    .map((r) => ({
-      ...r,
-      lng: parseFloat(r.lng),
-      lat: parseFloat(r.lat),
-    }))
-    .filter((c) => Number.isFinite(c.lng) && Number.isFinite(c.lat));
-
-  state.stores = parseCSV(await stoRes.text())
-    .map((r) => ({
-      ...r,
-      lng: parseFloat(r.lng),
-      lat: parseFloat(r.lat),
-    }))
-    .filter((s) => Number.isFinite(s.lng) && Number.isFinite(s.lat));
-
-  state.spatial = buildSpatialIndex(state.schools, state.stores);
-
-  if (state.config) {
-    dom.exportTitleInput.value = state.config.atlas_title || "小红本英语 · 宁马双城大中小学与校区战略图谱";
-  }
-}
-
-// =============================================================================
-// Filtered Data & GeoJSON Builders
-// =============================================================================
-function inScope(item) {
-  if (state.selectedCity !== "all" && item.city !== state.selectedCity) return false;
-  if (state.selectedDistrict && item.district !== state.selectedDistrict) return false;
-  return true;
-}
-
-function getFilteredSchools() {
-  return state.schools.filter((s) => inScope(s) && schoolMatchesStages(s.stage, state.layers));
-}
-
-function getFilteredStores() {
-  if (!state.layers.stores) return [];
-  return state.stores.filter((st) => inScope(st));
-}
-
-function getFilteredCommunities() {
-  if (!state.layers.communities) return [];
-  return state.communities.filter((c) => inScope(c));
-}
-
-function buildSchoolsGeoJSON(schools) {
-  const gapKm = state.radiusKm;
-  return {
-    type: "FeatureCollection",
-    features: schools.map((s) => {
-      const nearest = state.spatial.nearestBySchoolId.get(s.id)?.[0];
-      const nearestDist = nearest ? nearest.distKm : 999;
-      const isUncovered = s.stage !== "university" && nearestDist > gapKm;
-      const stuTag = formatStudentsCompact(s.students);
-      return {
-        type: "Feature",
-        properties: {
-          id: s.id,
-          name: s.name,
-          mapLabel: stuTag ? `${s.name} · ${stuTag}人` : s.name,
-          stage: s.stage,
-          stage_label: s.stage_label,
-          bucket: s.bucket,
-          city: s.city,
-          district: s.district,
-          students: s.students,
-          enrollment_basis: s.enrollment_basis,
-          address: s.address,
-          nearestDist: Number(nearestDist.toFixed(2)),
-          uncovered: isUncovered ? 1 : 0,
-          icon: `icon-${s.bucket}`,
-        },
-        geometry: { type: "Point", coordinates: [s.lng, s.lat] },
-      };
-    }),
-  };
-}
-
-function buildCommunitiesGeoJSON(communities) {
-  return {
-    type: "FeatureCollection",
-    features: communities.map((c) => ({
-      type: "Feature",
-      properties: {
-        id: c.id,
-        name: c.name,
-        district: c.district,
-        kind: c.kind,
-      },
-      geometry: { type: "Point", coordinates: [c.lng, c.lat] },
-    })),
-  };
-}
-
-function buildStoresGeoJSON(stores) {
-  return {
-    type: "FeatureCollection",
-    features: stores.map((st) => ({
-      type: "Feature",
-      properties: {
-        id: st.id,
-        name: st.name,
-        shortName: st.name.replace(/^南京/, "").replace(/^马鞍山/, "").replace(/店$/, ""),
-        city: st.city,
-        district: st.district,
-        manager: st.manager || "",
-        landmark: st.landmark,
-        address: st.address,
-        active: state.selectedStore && state.selectedStore.id === st.id ? 1 : 0,
-      },
-      geometry: { type: "Point", coordinates: [st.lng, st.lat] },
-    })),
-  };
-}
-
-function buildAllRingsGeoJSON() {
-  if (!state.showAllRings || state.mode !== "ops") {
-    return { type: "FeatureCollection", features: [] };
-  }
-  return {
-    type: "FeatureCollection",
-    features: getFilteredStores().map((st) =>
-      createGeodesicCircle(st.lng, st.lat, state.radiusKm, 56, { storeId: st.id })
-    ),
-  };
-}
-
-function buildActiveRingsGeoJSON() {
-  const polyFeatures = [];
-  const labelFeatures = [];
-
-  if (state.selectedStore) {
-    const { lng, lat } = state.selectedStore;
-    const rings = state.radiusKm === 5 ? [1, 3, 5] : [1, 2, 3];
-    rings.forEach((km) => {
-      polyFeatures.push(
-        createGeodesicCircle(lng, lat, km, 72, {
-          kind: "store",
-          isPrimary: km === state.radiusKm ? 1 : 0,
-        })
-      );
-      labelFeatures.push({
-        type: "Feature",
-        properties: { label: `${km} km`, kind: "store" },
-        geometry: { type: "Point", coordinates: destinationPoint(lng, lat, 0, km) },
-      });
-    });
-  }
-
-  if (state.mode === "ops" && state.candidates.length > 0) {
-    state.candidates.forEach((cand) => {
-      polyFeatures.push(
-        createGeodesicCircle(cand.lng, cand.lat, state.radiusKm, 72, {
-          kind: "candidate",
-          isPrimary: 1,
-        })
-      );
-      labelFeatures.push({
-        type: "Feature",
-        properties: { label: `候选 ${cand.label} · ${state.radiusKm}km`, kind: "candidate" },
-        geometry: { type: "Point", coordinates: destinationPoint(cand.lng, cand.lat, 0, state.radiusKm) },
-      });
-    });
-  }
-
-  return {
-    polys: { type: "FeatureCollection", features: polyFeatures },
-    labels: { type: "FeatureCollection", features: labelFeatures },
-  };
-}
-
-function buildSchoolArcsGeoJSON() {
-  if (!state.selectedSchool) {
-    return {
-      lines: { type: "FeatureCollection", features: [] },
-      labels: { type: "FeatureCollection", features: [] },
-    };
-  }
-  const sch = state.selectedSchool;
-  const top3 = (state.spatial.nearestBySchoolId.get(sch.id) || []).slice(0, 3);
-  const lines = [];
-  const labels = [];
-  top3.forEach((item, idx) => {
-    const arc = createCurvedArc(
-      [sch.lng, sch.lat],
-      [item.store.lng, item.store.lat],
-      0.14 * (idx % 2 === 0 ? 1 : -1),
-      28,
-      { rank: idx + 1, label: formatDist(item.distKm) }
-    );
-    lines.push(arc.line);
-    labels.push(arc.midpoint);
-  });
-  return {
-    lines: { type: "FeatureCollection", features: lines },
-    labels: { type: "FeatureCollection", features: labels },
-  };
-}
-
-function buildCandidatesGeoJSON() {
-  if (state.mode !== "ops") return { type: "FeatureCollection", features: [] };
-  return {
-    type: "FeatureCollection",
-    features: state.candidates.map((c) => ({
-      type: "Feature",
-      properties: { id: c.id, label: `候选 ${c.label}` },
-      geometry: { type: "Point", coordinates: [c.lng, c.lat] },
-    })),
-  };
-}
-
-function buildRulerGeoJSON() {
-  const pts = state.rulerPoints;
-  const pointFeatures = pts.map((pt, i) => ({
-    type: "Feature",
-    properties: { tag: i === 0 ? "A" : "B" },
-    geometry: { type: "Point", coordinates: pt },
+  S.districts = atlas.d.map((d, i) => ({
+    id: i + 1, name: d.n, city: d.c === 0 ? "南京市" : "马鞍山市", center: d.ct, bbox: d.b, geom: d.g,
   }));
-  const lineFeatures = [];
-  const labelFeatures = [];
-  if (pts.length === 2) {
-    const d = haversineKm(pts[0][0], pts[0][1], pts[1][0], pts[1][1]);
-    lineFeatures.push({ type: "Feature", properties: {}, geometry: { type: "LineString", coordinates: pts } });
-    labelFeatures.push({
-      type: "Feature",
-      properties: { label: formatDist(d) },
-      geometry: { type: "Point", coordinates: [(pts[0][0] + pts[1][0]) / 2, (pts[0][1] + pts[1][1]) / 2] },
-    });
-  }
-  return {
-    points: { type: "FeatureCollection", features: pointFeatures },
-    lines: { type: "FeatureCollection", features: lineFeatures },
-    labels: { type: "FeatureCollection", features: labelFeatures },
+  S.districtsGeo = {
+    type: "FeatureCollection",
+    features: S.districts.map((d) => ({
+      type: "Feature", id: d.id, properties: { name: d.name, city: d.city }, geometry: d.geom,
+    })),
   };
+  S.outlineGeo = {
+    type: "FeatureCollection",
+    features: atlas.o.map((o) => ({ type: "Feature", properties: { c: o.c }, geometry: o.g })),
+  };
+  S.maskGeo = {
+    type: "FeatureCollection",
+    features: [{
+      type: "Feature", properties: {},
+      geometry: { type: "Polygon", coordinates: [[[-180, -85], [180, -85], [180, 85], [-180, 85], [-180, -85]], ...atlas.m] },
+    }],
+  };
+
+  S.schools = atlas.s.map((r, i) => {
+    const d = S.districts[r[2]], stage = STAGES[r[1]];
+    return {
+      id: `S${i}`, name: r[0], stage, stage_label: STAGE_LABELS[r[1]], city: d.city, district: d.name,
+      lng: r[3], lat: r[4], students: r[5], basis: BASIS_LABELS[r[6]], address: r[7] ? `${d.city}${d.name}${r[7]}` : `${d.city}${d.name}`,
+    };
+  });
+  S.communities = atlas.c.map((r, i) => {
+    const d = S.districts[r[1]];
+    return { id: `C${i}`, name: r[0], city: d.city, district: d.name, kind: COMM_KINDS[r[2]], lng: r[3], lat: r[4] };
+  });
+  S.stores = parseCSV(storeCsv)
+    .map((r) => ({ ...r, lng: +r.lng, lat: +r.lat, address: `${r.city}${r.district}${r.landmark}` }))
+    .filter((s) => Number.isFinite(s.lng) && Number.isFinite(s.lat));
+
+  S.spatial = buildSpatialIndex(S.schools, S.stores);
+  dataReady = true;
+  if (mapReady) mountAllLayers();
 }
 
-// =============================================================================
-// Map Initialization & Overlay Layer Architecture
-// =============================================================================
-async function addOverlaySourcesAndLayers() {
-  const p = PALETTES[state.theme] || PALETTES.light;
-  await registerCartographicIcons(map, state.theme);
+/** GPU-Native MapLibre Filters (< 0.5ms instant filter toggle with ZERO GeoJSON rebuild!) */
+function applyGpuFilters() {
+  if (!map || !map.getLayer("schools-points")) return;
+  const scopeCond = [];
+  if (S.city !== "all") scopeCond.push(["==", ["get", "city"], S.city]);
+  if (S.district) scopeCond.push(["==", ["get", "district"], S.district]);
 
-  // Guard against double add if style reloaded quickly
+  const activeStages = STAGES.filter((st) => stageOk(st));
+  const schFilter = ["all", ...scopeCond, ["in", ["get", "stage"], ["literal", activeStages]]];
+  map.setFilter("schools-points", schFilter);
+  map.setFilter("schools-gap-halo", ["all", ...schFilter.slice(1), ["!=", ["get", "stage"], "university"], [">", ["get", "minDist"], S.radiusKm]]);
+  map.setLayoutProperty("schools-gap-halo", "visibility", S.mode === "ops" && S.gaps ? "visible" : "none");
+
+  const stoFilter = S.layers.stores ? ["all", ...scopeCond] : ["==", ["get", "id"], "__none__"];
+  map.setFilter("stores-layer", stoFilter);
+  const actId = S.selStore ? S.selStore.id : "";
+  map.setLayoutProperty("stores-layer", "icon-image", ["case", ["==", ["get", "id"], actId], "icon-store-active", "icon-store"]);
+  map.setLayoutProperty("stores-layer", "symbol-sort-key", ["case", ["==", ["get", "id"], actId], 0, 1]);
+
+  const comFilter = S.layers.communities ? ["all", ...scopeCond] : ["==", ["get", "id"], "__none__"];
+  map.setFilter("communities-layer", comFilter);
+
+  const p = PALETTES[S.theme];
+  map.setPaintProperty("districts-fill", "fill-color", [
+    "case", ["==", ["get", "name"], S.district], p.dSel,
+    ["boolean", ["feature-state", "hover"], false], p.dHov, p.dFill,
+  ]);
+}
+
+function updateOverlays() {
+  if (!map || !map.getSource("all-rings")) return;
+  // Global rings
+  map.getSource("all-rings").setData({
+    type: "FeatureCollection",
+    features: S.allRings && S.mode === "ops" && S.layers.stores
+      ? S.stores.filter(inScope).map((st) => geoCircle(st.lng, st.lat, S.radiusKm, {}, 48))
+      : [],
+  });
+  // Active store + candidate rings
+  const polys = [], labels = [];
+  if (S.selStore) {
+    (S.radiusKm === 5 ? [1, 3, 5] : [1, 2, 3]).forEach((km) => {
+      polys.push(geoCircle(S.selStore.lng, S.selStore.lat, km, { k: "store", pri: km === S.radiusKm ? 1 : 0 }));
+      labels.push({ type: "Feature", properties: { label: `${km} km`, k: "store" }, geometry: { type: "Point", coordinates: destPt(S.selStore.lng, S.selStore.lat, 0, km) } });
+    });
+  }
+  if (S.mode === "ops") {
+    S.cands.forEach((c) => {
+      polys.push(geoCircle(c.lng, c.lat, S.radiusKm, { k: "cand", pri: 1 }));
+      labels.push({ type: "Feature", properties: { label: `候选 ${c.label} · ${S.radiusKm}km`, k: "cand" }, geometry: { type: "Point", coordinates: destPt(c.lng, c.lat, 0, S.radiusKm) } });
+    });
+  }
+  map.getSource("active-rings").setData({ type: "FeatureCollection", features: polys });
+  map.getSource("active-rings-lbl").setData({ type: "FeatureCollection", features: labels });
+  // School arcs
+  const aLines = [], aLbls = [];
+  if (S.selSchool) {
+    (S.spatial.nearBySch.get(S.selSchool.id) || []).slice(0, 3).forEach((it, i) => {
+      const a = curvedArc([S.selSchool.lng, S.selSchool.lat], [it.store.lng, it.store.lat], i % 2 ? -0.14 : 0.14, { rank: i + 1, label: fmtDist(it.distKm) });
+      aLines.push(a.line); aLbls.push(a.mid);
+    });
+  }
+  map.getSource("arcs").setData({ type: "FeatureCollection", features: aLines });
+  map.getSource("arcs-lbl").setData({ type: "FeatureCollection", features: aLbls });
+  // Candidates & Ruler
+  map.getSource("cands").setData({
+    type: "FeatureCollection",
+    features: S.mode === "ops" ? S.cands.map((c) => ({ type: "Feature", properties: { label: `候选 ${c.label}` }, geometry: { type: "Point", coordinates: [c.lng, c.lat] } })) : [],
+  });
+  const rPts = S.rPts.map((pt, i) => ({ type: "Feature", properties: { t: i ? "B" : "A" }, geometry: { type: "Point", coordinates: pt } }));
+  const rLine = S.rPts.length === 2 ? [{ type: "Feature", properties: {}, geometry: { type: "LineString", coordinates: S.rPts } }] : [];
+  const rLbl = S.rPts.length === 2 ? [{ type: "Feature", properties: { label: fmtDist(haversineKm(S.rPts[0][0], S.rPts[0][1], S.rPts[1][0], S.rPts[1][1])) }, geometry: { type: "Point", coordinates: [(S.rPts[0][0] + S.rPts[1][0]) / 2, (S.rPts[0][1] + S.rPts[1][1]) / 2] } }] : [];
+  map.getSource("ruler-l").setData({ type: "FeatureCollection", features: rLine });
+  map.getSource("ruler-p").setData({ type: "FeatureCollection", features: rPts });
+  map.getSource("ruler-t").setData({ type: "FeatureCollection", features: rLbl });
+}
+
+async function mountAllLayers(isReload = false) {
+  const p = PALETTES[S.theme];
+  await registerIcons(map, S.theme);
   if (map.getSource("stores")) return;
 
-  // 1. Outside Inverted Veil
-  map.addSource("metro-mask", { type: "geojson", data: state.maskGeo });
-  map.addLayer({
-    id: "metro-mask-fill",
-    type: "fill",
-    source: "metro-mask",
-    paint: { "fill-color": p.outsideVeil },
-  });
+  const empty = { type: "FeatureCollection", features: [] };
+  map.addSource("mask", { type: "geojson", data: S.maskGeo });
+  map.addLayer({ id: "mask-fill", type: "fill", source: "mask", paint: { "fill-color": p.veil } });
 
-  // 2. 17 Districts (11 Nanjing + 6 Ma'anshan)
-  map.addSource("districts", { type: "geojson", data: state.districtsGeo });
-  map.addLayer({
-    id: "districts-fill",
-    type: "fill",
-    source: "districts",
-    paint: {
-      "fill-color": [
-        "case",
-        ["==", ["get", "name"], state.selectedDistrict],
-        p.districtSelected,
-        ["boolean", ["feature-state", "hover"], false],
-        p.districtHover,
-        p.districtFill,
-      ],
-    },
-  });
+  map.addSource("districts", { type: "geojson", data: S.districtsGeo });
+  map.addLayer({ id: "districts-fill", type: "fill", source: "districts", paint: { "fill-color": p.dFill } });
+  map.addLayer({ id: "districts-bor", type: "line", source: "districts", paint: { "line-color": p.dBor, "line-width": ["interpolate", ["linear"], ["zoom"], 8, 0.8, 13, 1.3], "line-dasharray": [3, 2.5] } });
 
-  map.addLayer({
-    id: "districts-border",
-    type: "line",
-    source: "districts",
-    paint: {
-      "line-color": p.districtBorder,
-      "line-width": ["interpolate", ["linear"], ["zoom"], 8, 0.8, 13, 1.3],
-      "line-dasharray": [3, 2.5],
-    },
-  });
+  map.addSource("outline", { type: "geojson", data: S.outlineGeo });
+  map.addLayer({ id: "outline-line", type: "line", source: "outline", paint: { "line-color": p.cBor, "line-width": ["interpolate", ["linear"], ["zoom"], 8, 1.35, 12, 2.1], "line-opacity": 0.92 } });
 
-  // 3. Twin-City Municipal Outlines (Nanjing & Ma'anshan crisp border)
-  map.addSource("city-outline", { type: "geojson", data: state.outlineGeo });
-  map.addLayer({
-    id: "city-outline-line",
-    type: "line",
-    source: "city-outline",
-    paint: {
-      "line-color": p.cityBorder,
-      "line-width": ["interpolate", ["linear"], ["zoom"], 8, 1.35, 12, 2.1],
-      "line-opacity": 0.92,
-    },
-  });
+  map.addSource("d-lbl", { type: "geojson", data: { type: "FeatureCollection", features: S.districts.map((d) => ({ type: "Feature", properties: { name: d.name }, geometry: { type: "Point", coordinates: d.center } })) } });
+  map.addLayer({ id: "d-lbl-l", type: "symbol", source: "d-lbl", maxzoom: 12.6, layout: { "text-field": ["get", "name"], "text-font": ["Noto Sans Regular"], "text-size": ["interpolate", ["linear"], ["zoom"], 8.2, 11, 11, 13.5], "text-letter-spacing": 0.14 }, paint: { "text-color": p.dLbl, "text-halo-color": p.land, "text-halo-width": 1.8, "text-opacity": ["interpolate", ["linear"], ["zoom"], 11.2, 0.9, 12.5, 0.2] } });
 
-  // District Center Labels
-  const districtCenters = {
-    type: "FeatureCollection",
-    features: state.districtsGeo.features.map((f) => ({
-      type: "Feature",
-      properties: { name: f.properties.name, city: f.properties.city },
-      geometry: { type: "Point", coordinates: f.properties.center },
-    })),
-  };
-  map.addSource("district-labels", { type: "geojson", data: districtCenters });
-  map.addLayer({
-    id: "district-labels-layer",
-    type: "symbol",
-    source: "district-labels",
-    maxzoom: 12.6,
-    layout: {
-      "text-field": ["get", "name"],
-      "text-font": ["Noto Sans Regular"],
-      "text-size": ["interpolate", ["linear"], ["zoom"], 8.2, 11, 11, 13.5],
-      "text-letter-spacing": 0.14,
-      "text-allow-overlap": false,
-    },
-    paint: {
-      "text-color": p.districtLabel,
-      "text-halo-color": p.districtLabelHalo,
-      "text-halo-width": 1.8,
-      "text-opacity": ["interpolate", ["linear"], ["zoom"], 11.2, 0.9, 12.5, 0.2],
-    },
-  });
+  map.addSource("all-rings", { type: "geojson", data: empty });
+  map.addLayer({ id: "all-rings-f", type: "fill", source: "all-rings", paint: { "fill-color": p.ringFill } });
+  map.addLayer({ id: "all-rings-l", type: "line", source: "all-rings", paint: { "line-color": p.store, "line-width": 1, "line-opacity": 0.42, "line-dasharray": [4, 3] } });
 
-  // 4. Global All-Store Coverage Rings
-  map.addSource("all-rings", { type: "geojson", data: buildAllRingsGeoJSON() });
-  map.addLayer({ id: "all-rings-fill", type: "fill", source: "all-rings", paint: { "fill-color": p.ringFill } });
-  map.addLayer({
-    id: "all-rings-line",
-    type: "line",
-    source: "all-rings",
-    paint: { "line-color": p.ringStroke, "line-width": 1.0, "line-opacity": 0.42, "line-dasharray": [4, 3] },
-  });
+  map.addSource("active-rings", { type: "geojson", data: empty });
+  map.addSource("active-rings-lbl", { type: "geojson", data: empty });
+  map.addLayer({ id: "ar-f", type: "fill", source: "active-rings", paint: { "fill-color": ["case", ["==", ["get", "k"], "cand"], "rgba(20,20,19,0.05)", p.ringFill] } });
+  map.addLayer({ id: "ar-l", type: "line", source: "active-rings", paint: { "line-color": ["case", ["==", ["get", "k"], "cand"], p.ink, p.store], "line-width": ["case", ["==", ["get", "pri"], 1], 1.7, 1.05], "line-dasharray": ["case", ["==", ["get", "pri"], 1], ["literal", [1, 0]], ["literal", [4, 3]]], "line-opacity": 0.84 } });
+  map.addLayer({ id: "ar-t", type: "symbol", source: "active-rings-lbl", layout: { "text-field": ["get", "label"], "text-font": ["Noto Sans Regular"], "text-size": 10.5, "text-offset": [0, -0.75], "text-allow-overlap": true }, paint: { "text-color": ["case", ["==", ["get", "k"], "cand"], p.ink, p.store], "text-halo-color": p.land, "text-halo-width": 2.2 } });
 
-  // 5. Active Focus Rings
-  const activeRings = buildActiveRingsGeoJSON();
-  map.addSource("active-rings", { type: "geojson", data: activeRings.polys });
-  map.addSource("active-rings-labels", { type: "geojson", data: activeRings.labels });
-
-  map.addLayer({
-    id: "active-rings-fill",
-    type: "fill",
-    source: "active-rings",
-    paint: {
-      "fill-color": ["case", ["==", ["get", "kind"], "candidate"], "rgba(20, 20, 19, 0.05)", p.ringFill],
-    },
-  });
-  map.addLayer({
-    id: "active-rings-line",
-    type: "line",
-    source: "active-rings",
-    paint: {
-      "line-color": ["case", ["==", ["get", "kind"], "candidate"], p.rulerColor, p.ringStroke],
-      "line-width": ["case", ["==", ["get", "isPrimary"], 1], 1.7, 1.05],
-      "line-dasharray": ["case", ["==", ["get", "isPrimary"], 1], ["literal", [1, 0]], ["literal", [4, 3]]],
-      "line-opacity": 0.84,
-    },
-  });
-  map.addLayer({
-    id: "active-rings-labels-layer",
-    type: "symbol",
-    source: "active-rings-labels",
-    layout: {
-      "text-field": ["get", "label"],
-      "text-font": ["Noto Sans Regular"],
-      "text-size": 10.5,
-      "text-offset": [0, -0.75],
-      "text-allow-overlap": true,
-    },
-    paint: {
-      "text-color": ["case", ["==", ["get", "kind"], "candidate"], p.rulerColor, p.ringStroke],
-      "text-halo-color": p.land,
-      "text-halo-width": 2.2,
-    },
-  });
-
-  // 6. Ma'anshan Communities Layer (graceful reveal at medium-close zoom so macro stays clean!)
+  // Static full GeoJSONs uploaded ONCE -> all future filtering runs on GPU!
   map.addSource("communities", {
     type: "geojson",
-    data: buildCommunitiesGeoJSON(getFilteredCommunities()),
+    data: { type: "FeatureCollection", features: S.communities.map((c) => ({ type: "Feature", properties: { id: c.id, name: c.name, city: c.city, district: c.district, kind: c.kind }, geometry: { type: "Point", coordinates: [c.lng, c.lat] } })) },
   });
-  map.addLayer({
-    id: "communities-layer",
-    type: "symbol",
-    source: "communities",
-    minzoom: 10.6,
-    layout: {
-      "icon-image": "icon-community",
-      "icon-size": ["interpolate", ["linear"], ["zoom"], 10.6, 0.62, 13.5, 0.92],
-      "icon-allow-overlap": false,
-      "text-field": ["step", ["zoom"], "", 12.2, ["get", "name"]],
-      "text-font": ["Noto Sans Regular"],
-      "text-size": 9.8,
-      "text-offset": [0, 1.05],
-      "text-anchor": "top",
-      "text-optional": true,
-    },
-    paint: {
-      "icon-opacity": 0.82,
-      "text-color": p.communityColor,
-      "text-halo-color": p.land,
-      "text-halo-width": 1.6,
-    },
-  });
+  map.addLayer({ id: "communities-layer", type: "symbol", source: "communities", minzoom: 10.6, layout: { "icon-image": "icon-community", "icon-size": ["interpolate", ["linear"], ["zoom"], 10.6, 0.62, 13.5, 0.92], "text-field": ["step", ["zoom"], "", 12.2, ["get", "name"]], "text-font": ["Noto Sans Regular"], "text-size": 9.8, "text-offset": [0, 1.05], "text-anchor": "top", "text-optional": true }, paint: { "icon-opacity": 0.82, "text-color": p.comm, "text-halo-color": p.land, "text-halo-width": 1.6 } });
 
-  // 7. Schools & Universities Constellation + Enrollment Labels
   map.addSource("schools", {
     type: "geojson",
-    data: buildSchoolsGeoJSON(getFilteredSchools()),
-  });
-
-  map.addLayer({
-    id: "schools-gap-halo",
-    type: "circle",
-    source: "schools",
-    filter: ["==", ["get", "uncovered"], 1],
-    layout: { visibility: state.mode === "ops" && state.highlightGaps ? "visible" : "none" },
-    paint: {
-      "circle-radius": ["interpolate", ["linear"], ["zoom"], 8.5, 5.2, 11.5, 7.6, 14, 11.2],
-      "circle-color": "rgba(196, 138, 58, 0.14)",
-      "circle-stroke-color": p.gapColor,
-      "circle-stroke-width": ["interpolate", ["linear"], ["zoom"], 8.5, 1.4, 13, 2.2],
-      "circle-stroke-opacity": 0.94,
+    data: {
+      type: "FeatureCollection",
+      features: S.schools.map((s) => ({
+        type: "Feature",
+        properties: { id: s.id, name: s.name, mapLbl: s.students ? `${s.name} · ${fmtStuS(s.students)}人` : s.name, stage: s.stage, sl: s.stage_label, city: s.city, district: s.district, stu: s.students, basis: s.basis, minDist: +s.minDist.toFixed(2), icon: `icon-${s.stage}` },
+        geometry: { type: "Point", coordinates: [s.lng, s.lat] },
+      })),
     },
   });
+  map.addLayer({ id: "schools-gap-halo", type: "circle", source: "schools", layout: { visibility: "none" }, paint: { "circle-radius": ["interpolate", ["linear"], ["zoom"], 8.5, 5.2, 11.5, 7.6, 14, 11.2], "circle-color": "rgba(196,138,58,0.14)", "circle-stroke-color": p.gap, "circle-stroke-width": ["interpolate", ["linear"], ["zoom"], 8.5, 1.4, 13, 2.2], "circle-stroke-opacity": 0.94 } });
+  map.addLayer({ id: "schools-points", type: "symbol", source: "schools", layout: { "icon-image": ["get", "icon"], "icon-size": ["interpolate", ["linear"], ["zoom"], 8.2, 0.48, 10.5, 0.68, 12.2, 0.92, 15, 1.12], "icon-allow-overlap": true, "text-field": ["step", ["zoom"], "", 12.2, ["get", "mapLbl"]], "text-font": ["Noto Sans Regular"], "text-size": 10.2, "text-offset": [0, 1.15], "text-anchor": "top", "text-optional": true }, paint: { "text-color": p.sLbl, "text-halo-color": p.land, "text-halo-width": 1.7 } });
 
-  map.addLayer({
-    id: "schools-points",
-    type: "symbol",
-    source: "schools",
-    layout: {
-      "icon-image": ["get", "icon"],
-      "icon-size": ["interpolate", ["linear"], ["zoom"], 8.2, 0.48, 10.5, 0.68, 12.2, 0.92, 15, 1.12],
-      "icon-allow-overlap": true,
-      "text-field": ["step", ["zoom"], "", 12.2, ["get", "mapLabel"]],
-      "text-font": ["Noto Sans Regular"],
-      "text-size": 10.2,
-      "text-offset": [0, 1.15],
-      "text-anchor": "top",
-      "text-optional": true,
-    },
-    paint: {
-      "text-color": p.schoolLabel,
-      "text-halo-color": p.land,
-      "text-halo-width": 1.7,
-    },
-  });
+  map.addSource("arcs", { type: "geojson", data: empty });
+  map.addSource("arcs-lbl", { type: "geojson", data: empty });
+  map.addLayer({ id: "arcs-l", type: "line", source: "arcs", paint: { "line-color": p.store, "line-width": ["case", ["==", ["get", "rank"], 1], 2.1, 1.3], "line-dasharray": [4, 3], "line-opacity": ["case", ["==", ["get", "rank"], 1], 0.92, 0.62] } });
+  map.addLayer({ id: "arcs-t", type: "symbol", source: "arcs-lbl", layout: { "text-field": ["get", "label"], "text-font": ["Noto Sans Regular"], "text-size": 10.5, "text-allow-overlap": true }, paint: { "text-color": p.store, "text-halo-color": p.land, "text-halo-width": 2.4 } });
 
-  // 8. School-to-Nearest-3-Stores Curved Arcs
-  const arcs = buildSchoolArcsGeoJSON();
-  map.addSource("school-arcs", { type: "geojson", data: arcs.lines });
-  map.addSource("school-arcs-labels", { type: "geojson", data: arcs.labels });
+  map.addSource("ruler-l", { type: "geojson", data: empty });
+  map.addSource("ruler-p", { type: "geojson", data: empty });
+  map.addSource("ruler-t", { type: "geojson", data: empty });
+  map.addLayer({ id: "rl-l", type: "line", source: "ruler-l", paint: { "line-color": p.ink, "line-width": 2, "line-dasharray": [5, 3] } });
+  map.addLayer({ id: "rl-p", type: "circle", source: "ruler-p", paint: { "circle-radius": 5, "circle-color": p.ink, "circle-stroke-color": p.land, "circle-stroke-width": 2 } });
+  map.addLayer({ id: "rl-t", type: "symbol", source: "ruler-t", layout: { "text-field": ["get", "label"], "text-font": ["Noto Sans Regular"], "text-size": 12, "text-offset": [0, -1.1], "text-allow-overlap": true }, paint: { "text-color": p.ink, "text-halo-color": p.land, "text-halo-width": 2.8 } });
 
-  map.addLayer({
-    id: "school-arcs-line",
-    type: "line",
-    source: "school-arcs",
-    paint: {
-      "line-color": p.arcColor,
-      "line-width": ["case", ["==", ["get", "rank"], 1], 2.1, 1.3],
-      "line-dasharray": [4, 3],
-      "line-opacity": ["case", ["==", ["get", "rank"], 1], 0.92, 0.62],
-    },
-  });
-  map.addLayer({
-    id: "school-arcs-labels-layer",
-    type: "symbol",
-    source: "school-arcs-labels",
-    layout: {
-      "text-field": ["get", "label"],
-      "text-font": ["Noto Sans Regular"],
-      "text-size": 10.5,
-      "text-allow-overlap": true,
-    },
-    paint: { "text-color": p.arcColor, "text-halo-color": p.land, "text-halo-width": 2.4 },
-  });
+  map.addSource("cands", { type: "geojson", data: empty });
+  map.addLayer({ id: "cands-l", type: "symbol", source: "cands", layout: { "icon-image": "icon-candidate", "icon-size": 1, "icon-allow-overlap": true, "text-field": ["get", "label"], "text-font": ["Noto Sans Regular"], "text-size": 11.5, "text-offset": [0, 1.55], "text-anchor": "top", "text-allow-overlap": true }, paint: { "text-color": p.ink, "text-halo-color": p.land, "text-halo-width": 2.2 } });
 
-  // 9. Two-Point Ruler
-  const ruler = buildRulerGeoJSON();
-  map.addSource("ruler-lines", { type: "geojson", data: ruler.lines });
-  map.addSource("ruler-points", { type: "geojson", data: ruler.points });
-  map.addSource("ruler-labels", { type: "geojson", data: ruler.labels });
-
-  map.addLayer({
-    id: "ruler-line-layer",
-    type: "line",
-    source: "ruler-lines",
-    paint: { "line-color": p.rulerColor, "line-width": 2, "line-dasharray": [5, 3] },
-  });
-  map.addLayer({
-    id: "ruler-points-layer",
-    type: "circle",
-    source: "ruler-points",
-    paint: { "circle-radius": 5, "circle-color": p.rulerColor, "circle-stroke-color": p.land, "circle-stroke-width": 2 },
-  });
-  map.addLayer({
-    id: "ruler-labels-layer",
-    type: "symbol",
-    source: "ruler-labels",
-    layout: { "text-field": ["get", "label"], "text-font": ["Noto Sans Regular"], "text-size": 12, "text-offset": [0, -1.1], "text-allow-overlap": true },
-    paint: { "text-color": p.rulerColor, "text-halo-color": p.land, "text-halo-width": 2.8 },
-  });
-
-  // 10. Candidate Simulated New Sites
-  map.addSource("candidates", { type: "geojson", data: buildCandidatesGeoJSON() });
-  map.addLayer({
-    id: "candidates-layer",
-    type: "symbol",
-    source: "candidates",
-    layout: {
-      "icon-image": "icon-candidate",
-      "icon-size": 1.0,
-      "icon-allow-overlap": true,
-      "text-field": ["get", "label"],
-      "text-font": ["Noto Sans Regular"],
-      "text-size": 11.5,
-      "text-offset": [0, 1.55],
-      "text-anchor": "top",
-      "text-allow-overlap": true,
-    },
-    paint: { "text-color": p.rulerColor, "text-halo-color": p.land, "text-halo-width": 2.2 },
-  });
-
-  // 11. All 76 Official 「小红本」 Calligraphy Map Pin Stores (Always Top Priority!)
   map.addSource("stores", {
     type: "geojson",
-    data: buildStoresGeoJSON(getFilteredStores()),
+    data: { type: "FeatureCollection", features: S.stores.map((st) => ({ type: "Feature", properties: { id: st.id, name: st.name, sn: st.name.replace(/^(南京|马鞍山)/, "").replace(/店$/, ""), city: st.city, district: st.district, mgr: st.manager || "" }, geometry: { type: "Point", coordinates: [st.lng, st.lat] } })) },
   });
+  map.addLayer({ id: "stores-layer", type: "symbol", source: "stores", layout: { "icon-image": "icon-store", "icon-anchor": "bottom", "icon-size": ["interpolate", ["linear"], ["zoom"], 8, 0.62, 10.5, 0.84, 13, 1.05], "icon-allow-overlap": true, "text-field": ["step", ["zoom"], "", 9.4, ["get", "sn"]], "text-font": ["Noto Sans Regular"], "text-size": ["interpolate", ["linear"], ["zoom"], 9.4, 10, 12.5, 11.5], "text-offset": [0, 0.3], "text-anchor": "top", "text-optional": true }, paint: { "text-color": p.ink, "text-halo-color": p.land, "text-halo-width": 2 } });
 
-  map.addLayer({
-    id: "stores-layer",
-    type: "symbol",
-    source: "stores",
-    layout: {
-      "icon-image": ["case", ["==", ["get", "active"], 1], "icon-store-active", "icon-store"],
-      "icon-anchor": "bottom",
-      "icon-size": ["interpolate", ["linear"], ["zoom"], 8.0, 0.62, 10.5, 0.84, 13.0, 1.05],
-      "icon-allow-overlap": true,
-      "text-field": ["step", ["zoom"], "", 9.4, ["get", "shortName"]],
-      "text-font": ["Noto Sans Regular"],
-      "text-size": ["interpolate", ["linear"], ["zoom"], 9.4, 10, 12.5, 11.5],
-      "text-offset": [0, 0.3],
-      "text-anchor": "top",
-      "text-optional": true,
-      "symbol-sort-key": ["case", ["==", ["get", "active"], 1], 0, 1],
-    },
-    paint: {
-      "text-color": p.storeLabel,
-      "text-halo-color": p.storeLabelHalo,
-      "text-halo-width": 2.0,
-    },
-  });
+  if (!isReload) { bindMapEvents(); fitScope(true); }
+  syncUI();
 }
 
-function fitScopeBounds(instant = false) {
-  if (!map || !state.config?.bboxes) return;
-  if (state.selectedDistrict) {
-    const feat = state.districtsGeo.features.find((f) => f.properties.name === state.selectedDistrict);
-    if (feat) {
-      const [x0, y0, x1, y1] = feat.properties.bbox;
-      map.fitBounds([[x0, y0], [x1, y1]], { padding: { top: 40, bottom: 58, left: 42, right: 42 }, duration: instant ? 0 : 680 });
-      return;
-    }
-  }
-  const b = state.config.bboxes[state.selectedCity] || state.config.bboxes.all;
-  map.fitBounds([[b[0], b[1]], [b[2], b[3]]], {
-    padding: { top: 28, bottom: 58, left: 32, right: 32 },
-    duration: instant ? 0 : 680,
-  });
+function fitScope(instant = false) {
+  if (!map || !S.bb) return;
+  const d = S.district && S.districts.find((x) => x.name === S.district);
+  const b = d ? d.bbox : (S.bb[S.city] || S.bb.all);
+  map.fitBounds([[b[0], b[1]], [b[2], b[3]]], { padding: { top: 28, bottom: 58, left: 32, right: 32 }, duration: instant ? 0 : 620 });
 }
 
-function initMap() {
-  map = new maplibregl.Map({
-    container: "map",
-    style: buildMapStyle(state.theme, state.useOnlineTiles),
-    center: [118.6, 31.88],
-    zoom: 8.8,
-    minZoom: 7.8,
-    maxZoom: 17.5,
-    maxBounds: [[117.2, 30.7], [120.2, 33.2]],
-    preserveDrawingBuffer: true,
-    attributionControl: false,
-  });
+function syncUI() {
+  const scSch = S.schools.filter(inScope), visSch = scSch.filter((s) => stageOk(s.stage));
+  const scSto = S.stores.filter(inScope), visSto = S.layers.stores ? scSto : [];
+  $("cntStores").textContent = scSto.length;
+  $("cntPrimary").textContent = scSch.filter((s) => s.stage === "primary" || s.stage === "nine_year" || s.stage === "twelve_year").length;
+  $("cntMiddle").textContent = scSch.filter((s) => s.stage === "middle" || s.stage === "nine_year" || s.stage === "complete_middle" || s.stage === "twelve_year").length;
+  $("cntHigh").textContent = scSch.filter((s) => s.stage === "high" || s.stage === "complete_middle" || s.stage === "twelve_year").length;
+  $("cntUniv").textContent = scSch.filter((s) => s.stage === "university").length;
+  $("cntComm").textContent = S.communities.filter(inScope).length;
 
-  map.addControl(new maplibregl.ScaleControl({ maxWidth: 110, unit: "metric" }), "bottom-left");
-  map.addControl(
-    new maplibregl.AttributionControl({ compact: true, customAttribution: "红杉树·小红本 · 宁马双城标准行政图谱" }),
-    "bottom-right"
-  );
+  $("statStores").textContent = visSto.length;
+  $("statSchools").textContent = visSch.length;
+  const totalStu = visSch.reduce((a, s) => a + s.students, 0);
+  $("statStudents").textContent = fmtStu(totalStu).replace("人", "");
 
-  const scaleEl = document.querySelector(".maplibregl-ctrl-bottom-left");
-  if (scaleEl) {
-    scaleEl.style.bottom = "50px";
-    scaleEl.style.left = "4px";
-  }
+  const k12 = visSch.filter((s) => s.stage !== "university");
+  const covK12 = k12.filter((s) => s.minDist <= S.radiusKm).length;
+  const covStu = visSch.filter((s) => s.minDist <= S.radiusKm).reduce((a, s) => a + s.students, 0);
+  $("statCoverage").textContent = `${k12.length ? Math.round((covK12 / k12.length) * 100) : 0}%`;
+  $("statCoverageLabel").textContent = `${S.radiusKm}km覆盖率`;
+  $("coveredStudentsSub").textContent = `${S.radiusKm}km 圈内生源约 ${fmtStu(covStu)}`;
+  $("gapCountSub").textContent = `距最近分店 > ${S.radiusKm}km · 共 ${k12.length - covK12} 所中小学`;
+  $("legendGapItem").hidden = !(S.mode === "ops" && S.gaps);
+  document.querySelectorAll(".layer-chip").forEach((b) => b.classList.toggle("is-off", !S.layers[b.dataset.layer]));
+  $("clearDistrictBtn").hidden = $("showcaseAllCityBtn").hidden = !S.district;
 
-  hoverPopup = new maplibregl.Popup({ closeButton: false, closeOnClick: false, offset: 14 });
-
-  let tileErrors = 0;
-  map.on("error", (e) => {
-    if (state.useOnlineTiles && e?.sourceId === "openmaptiles") {
-      tileErrors++;
-      if (tileErrors >= 3) {
-        state.useOnlineTiles = false;
-        reloadMapTheme();
-      }
-    }
-  });
-
-  map.on("load", async () => {
-    await addOverlaySourcesAndLayers();
-    bindMapInteractions();
-    fitScopeBounds(true);
-    syncAllUI();
-  });
-}
-
-function reloadMapTheme() {
-  if (!map) return;
-  const cam = { center: map.getCenter(), zoom: map.getZoom(), bearing: map.getBearing(), pitch: map.getPitch() };
-  let restored = false;
-  const restore = async () => {
-    if (restored) return;
-    if (map.getSource("stores")) return;
-    restored = true;
-    await addOverlaySourcesAndLayers();
-    map.jumpTo(cam);
-    updateDynamicSources();
-  };
-  map.once("style.load", restore);
-  map.once("idle", restore);
-  map.setStyle(buildMapStyle(state.theme, state.useOnlineTiles), { diff: false });
-}
-
-// =============================================================================
-// Reactive Map & UI Synchronization
-// =============================================================================
-function updateDynamicSources() {
-  if (!map || !map.isStyleLoaded() || !map.getSource("stores")) return;
-
-  map.getSource("schools")?.setData(buildSchoolsGeoJSON(getFilteredSchools()));
-  map.getSource("communities")?.setData(buildCommunitiesGeoJSON(getFilteredCommunities()));
-  map.getSource("stores")?.setData(buildStoresGeoJSON(getFilteredStores()));
-  map.getSource("all-rings")?.setData(buildAllRingsGeoJSON());
-
-  const active = buildActiveRingsGeoJSON();
-  map.getSource("active-rings")?.setData(active.polys);
-  map.getSource("active-rings-labels")?.setData(active.labels);
-
-  const arcs = buildSchoolArcsGeoJSON();
-  map.getSource("school-arcs")?.setData(arcs.lines);
-  map.getSource("school-arcs-labels")?.setData(arcs.labels);
-
-  map.getSource("candidates")?.setData(buildCandidatesGeoJSON());
-
-  const ruler = buildRulerGeoJSON();
-  map.getSource("ruler-lines")?.setData(ruler.lines);
-  map.getSource("ruler-points")?.setData(ruler.points);
-  map.getSource("ruler-labels")?.setData(ruler.labels);
-
-  if (map.getLayer("schools-gap-halo")) {
-    map.setLayoutProperty(
-      "schools-gap-halo",
-      "visibility",
-      state.mode === "ops" && state.highlightGaps ? "visible" : "none"
-    );
-  }
-
-  if (map.getLayer("districts-fill")) {
-    const p = PALETTES[state.theme] || PALETTES.light;
-    map.setPaintProperty("districts-fill", "fill-color", [
-      "case",
-      ["==", ["get", "name"], state.selectedDistrict],
-      p.districtSelected,
-      ["boolean", ["feature-state", "hover"], false],
-      p.districtHover,
-      p.districtFill,
-    ]);
-  }
-}
-
-function syncAllUI() {
-  const schools = getFilteredSchools();
-  const stores = getFilteredStores();
-
-  const scopedSchools = state.schools.filter((s) => inScope(s));
-  const scopedStores = state.stores.filter((st) => inScope(st));
-  const scopedComms = state.communities.filter((c) => inScope(c));
-
-  dom.cntStores.textContent = scopedStores.length;
-  dom.cntPrimary.textContent = scopedSchools.filter((s) => ["primary", "nine_year", "twelve_year"].includes(s.stage)).length;
-  dom.cntMiddle.textContent = scopedSchools.filter((s) => ["middle", "nine_year", "complete_middle", "twelve_year"].includes(s.stage)).length;
-  dom.cntHigh.textContent = scopedSchools.filter((s) => ["high", "complete_middle", "twelve_year"].includes(s.stage)).length;
-  dom.cntUniv.textContent = scopedSchools.filter((s) => s.stage === "university").length;
-  dom.cntComm.textContent = scopedComms.length;
-
-  dom.statStores.textContent = stores.length;
-  dom.statSchools.textContent = schools.length;
-
-  // Enrollment totals & K-12 coverage
-  const totalStudents = schools.reduce((sum, s) => sum + (s.students || 0), 0);
-  dom.statStudents.textContent = formatStudents(totalStudents).replace("人", "");
-
-  const k12Schools = schools.filter((s) => s.stage !== "university");
-  const coveredK12 = k12Schools.filter(
-    (s) => (state.spatial.nearestBySchoolId.get(s.id)?.[0]?.distKm ?? 999) <= state.radiusKm
-  );
-  const coveredStudents = schools
-    .filter((s) => (state.spatial.nearestBySchoolId.get(s.id)?.[0]?.distKm ?? 999) <= state.radiusKm)
-    .reduce((sum, s) => sum + (s.students || 0), 0);
-
-  const uncoveredCount = k12Schools.length - coveredK12.length;
-  const covPct = k12Schools.length ? Math.round((coveredK12.length / k12Schools.length) * 100) : 0;
-
-  dom.statCoverage.textContent = `${covPct}%`;
-  dom.statCoverageLabel.textContent = `${state.radiusKm}km覆盖率`;
-  dom.coveredStudentsSub.textContent = `${state.radiusKm}km 圈内生源约 ${formatStudents(coveredStudents)}`;
-  dom.gapCountSub.textContent = `距最近分店 > ${state.radiusKm}km · 共 ${uncoveredCount} 所中小学`;
-  dom.legendGapItem.hidden = !(state.mode === "ops" && state.highlightGaps);
-
-  document.querySelectorAll(".layer-chip").forEach((btn) => {
-    btn.classList.toggle("is-off", !state.layers[btn.dataset.layer]);
-  });
-
-  dom.clearDistrictBtn.hidden = !state.selectedDistrict;
-  dom.showcaseAllCityBtn.hidden = !state.selectedDistrict;
-
-  renderDistrictTable();
-  renderShowcaseCampusList();
-  updateDynamicSources();
-}
-
-function renderDistrictTable() {
-  const feats = state.districtsGeo.features.filter(
-    (f) => state.selectedCity === "all" || f.properties.city === state.selectedCity
-  );
-
-  let lastCity = "";
+  // Render 17-district borderless coverage table (delegated click!)
+  let lastC = "";
   const rows = [];
-
-  for (const f of feats) {
-    const { name, city } = f.properties;
-    if (state.selectedCity === "all" && city !== lastCity) {
-      lastCity = city;
-      const cityStores = state.stores.filter((st) => st.city === city).length;
-      rows.push(`<tr class="district-city-group"><td colspan="5">${city} · ${cityStores} 家分店</td></tr>`);
+  for (const d of S.districts) {
+    if (S.city !== "all" && d.city !== S.city) continue;
+    if (S.city === "all" && d.city !== lastC) {
+      lastC = d.city;
+      rows.push(`<tr class="district-city-group"><td colspan="5">${d.city} · ${S.stores.filter((x) => x.city === d.city).length} 家分店</td></tr>`);
     }
-
-    const distStores = state.stores.filter((st) => st.district === name).length;
-    const distSchools = state.schools.filter((s) => s.district === name && schoolMatchesStages(s.stage, state.layers));
-    const distK12 = distSchools.filter((s) => s.stage !== "university");
-    const distStudents = distSchools.reduce((sum, s) => sum + (s.students || 0), 0);
-    const covered = distK12.filter(
-      (s) => (state.spatial.nearestBySchoolId.get(s.id)?.[0]?.distKm ?? 999) <= state.radiusKm
-    ).length;
-    const pct = distK12.length ? Math.round((covered / distK12.length) * 100) : 0;
-    const selected = state.selectedDistrict === name;
-
-    const barW = 24;
-    const fillW = Math.round((pct / 100) * barW);
-    const fillColor = pct >= 60 ? "var(--brand-red)" : pct > 0 ? "var(--fg-tertiary)" : "transparent";
-
-    rows.push(`
-      <tr class="district-row ${selected ? "is-selected" : ""}" data-district="${name}">
-        <td>${name}</td>
-        <td class="num">${distStores}</td>
-        <td class="num">${distSchools.length}</td>
-        <td class="num">${formatStudentsCompact(distStudents)}</td>
-        <td class="num">
-          <span class="cov-bar-wrap" style="width:auto;">
-            <svg class="cov-bar-svg" width="${barW}" height="4.5" viewBox="0 0 ${barW} 4.5" aria-hidden="true">
-              <rect x="0" y="0" width="${barW}" height="4.5" rx="2.2" fill="var(--border-default)"/>
-              <rect x="0" y="0" width="${fillW}" height="4.5" rx="2.2" fill="${fillColor}"/>
-            </svg>
-            <span>${pct}%</span>
-          </span>
-        </td>
-      </tr>
-    `);
+    const ds = S.stores.filter((x) => x.district === d.name).length;
+    const dsch = S.schools.filter((x) => x.district === d.name && stageOk(x.stage));
+    const dk12 = dsch.filter((x) => x.stage !== "university");
+    const pct = dk12.length ? Math.round((dk12.filter((x) => x.minDist <= S.radiusKm).length / dk12.length) * 100) : 0;
+    const dstu = dsch.reduce((a, x) => a + x.students, 0);
+    const col = pct >= 60 ? "var(--brand-red)" : pct > 0 ? "var(--fg-tertiary)" : "transparent";
+    rows.push(`<tr class="district-row ${S.district === d.name ? "is-selected" : ""}" data-dist="${d.name}"><td>${d.name}</td><td class="num">${ds}</td><td class="num">${dsch.length}</td><td class="num">${fmtStuS(dstu)}</td><td class="num"><span class="cov-bar-wrap"><svg class="cov-bar-svg" width="24" height="4.5"><rect width="24" height="4.5" rx="2.2" fill="var(--border-default)"/><rect width="${Math.round(pct * 0.24)}" height="4.5" rx="2.2" fill="${col}"/></svg><span>${pct}%</span></span></td></tr>`);
   }
+  $("districtTableBody").innerHTML = rows.join("");
 
-  dom.districtTableBody.innerHTML = rows.join("");
-  dom.districtTableBody.querySelectorAll(".district-row").forEach((tr) => {
-    tr.addEventListener("click", () => selectDistrict(tr.dataset.district));
-  });
+  $("showcaseCampusList").innerHTML = scSto.map((st) =>
+    `<button type="button" class="campus-item ${S.selStore?.id === st.id ? "is-selected" : ""}" data-sid="${st.id}"><div><div class="campus-item-name">${st.name}</div><div class="campus-item-sub">${st.landmark}${st.manager ? ` · 店长 ${st.manager}` : ""}</div></div><span class="campus-item-badge">${st.district.replace(/[区县]$/, "")}</span></button>`
+  ).join("");
+
+  applyGpuFilters();
+  updateOverlays();
 }
 
-function renderShowcaseCampusList() {
-  const list = state.stores.filter((st) => inScope(st));
-  dom.showcaseCampusList.innerHTML = list
-    .map((st) => {
-      const active = state.selectedStore && state.selectedStore.id === st.id;
-      const sub = st.manager ? `${st.landmark} · 店长 ${st.manager}` : st.landmark;
-      return `
-        <button type="button" class="campus-item ${active ? "is-selected" : ""}" data-store-id="${st.id}">
-          <div>
-            <div class="campus-item-name">${st.name}</div>
-            <div class="campus-item-sub">${sub}</div>
-          </div>
-          <span class="campus-item-badge">${st.district.replace(/[区县]$/, "")}</span>
-        </button>
-      `;
-    })
-    .join("");
-
-  dom.showcaseCampusList.querySelectorAll(".campus-item").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const store = state.stores.find((s) => s.id === btn.dataset.storeId);
-      if (store) selectStore(store, true);
-    });
-  });
+function showInspector(stripe, kicker, title, sub, bodyHtml) {
+  $("inspectorStripe").style.background = stripe;
+  $("inspectorKicker").style.color = stripe;
+  $("inspectorKicker").textContent = kicker;
+  $("inspectorTitle").textContent = title;
+  $("inspectorSub").textContent = sub;
+  $("inspectorBody").innerHTML = bodyHtml;
+  $("inspector").hidden = false;
 }
 
-// =============================================================================
-// Selection & Contextual Inspector Renderers
-// =============================================================================
-function selectCity(city) {
-  state.selectedCity = city;
-  state.selectedDistrict = "";
-  dom.citySwitch.querySelectorAll(".city-btn").forEach((b) => {
-    b.classList.toggle("is-active", b.dataset.city === city);
-  });
-  fitScopeBounds(false);
-  syncAllUI();
-}
-
-function selectDistrict(districtName) {
-  if (state.selectedDistrict === districtName) {
-    state.selectedDistrict = "";
-  } else {
-    state.selectedDistrict = districtName;
-  }
-  fitScopeBounds(false);
-  syncAllUI();
-}
-
-function stageBadgeClass(bucket) {
-  if (bucket === "university") return "stage-pill--univ";
-  if (bucket === "primary" || bucket === "nine_year") return "stage-pill--primary";
-  if (bucket === "middle" || bucket === "complete_middle") return "stage-pill--middle";
-  return "stage-pill--high";
-}
-
-function selectStore(store, shouldFly = false) {
-  state.selectedStore = store;
-  state.selectedSchool = null;
-
-  if (shouldFly && map) {
-    map.flyTo({ center: [store.lng, store.lat], zoom: Math.max(map.getZoom(), 13.0), duration: 680 });
-  }
-
-  const nearAll = state.spatial.schoolsNearStoreId.get(store.id) || [];
-  const within1 = nearAll.filter((x) => x.distKm <= 1);
-  const within2 = nearAll.filter((x) => x.distKm <= 2);
-  const within3 = nearAll.filter((x) => x.distKm <= 3);
-  const activeList = nearAll.filter(
-    (x) => x.distKm <= state.radiusKm && schoolMatchesStages(x.school.stage, state.layers)
-  );
-  const activeStudents = activeList.reduce((sum, x) => sum + (x.school.students || 0), 0);
-
-  dom.inspectorStripe.style.background = "var(--brand-red)";
-  dom.inspectorKicker.style.color = "var(--brand-red)";
-  dom.inspectorKicker.textContent = `红杉树·小红本 · ${store.city.replace("市", "")} ${store.district}`;
-  dom.inspectorTitle.textContent = store.name;
-  dom.inspectorSub.textContent = store.address;
-
-  dom.inspectorBody.innerHTML = `
-    <div class="inspector-meta-list">
-      ${store.manager ? `<div class="inspector-meta-row"><span class="inspector-meta-key">店长</span><span style="font-weight:500;">${store.manager}</span></div>` : ""}
-      <div class="inspector-meta-row"><span class="inspector-meta-key">坐标点</span><span class="tabular">${store.lng.toFixed(4)}°E, ${store.lat.toFixed(4)}°N</span></div>
-      <div class="inspector-meta-row"><span class="inspector-meta-key">生源池</span><span class="tabular" style="color:var(--brand-red);font-weight:600;">${state.radiusKm}km 约 ${formatStudents(activeStudents)}</span></div>
+function selectStore(st, fly = false) {
+  S.selStore = st; S.selSchool = null;
+  if (fly && map) map.flyTo({ center: [st.lng, st.lat], zoom: Math.max(map.getZoom(), 13), duration: 600 });
+  const near = S.spatial.schNearStore.get(st.id) || [];
+  const act = near.filter((x) => x.distKm <= S.radiusKm && stageOk(x.school.stage));
+  const stu = act.reduce((a, x) => a + x.school.students, 0);
+  showInspector(
+    "var(--brand-red)", `红杉树·小红本 · ${st.city.replace("市", "")} ${st.district}`, st.name, st.address,
+    `<div class="inspector-meta-list">
+      ${st.manager ? `<div class="inspector-meta-row"><span class="inspector-meta-key">店长</span><span style="font-weight:500;">${st.manager}</span></div>` : ""}
+      <div class="inspector-meta-row"><span class="inspector-meta-key">坐标点</span><span class="tabular">${st.lng.toFixed(4)}°E, ${st.lat.toFixed(4)}°N</span></div>
+      <div class="inspector-meta-row"><span class="inspector-meta-key">生源池</span><span class="tabular" style="color:var(--brand-red);font-weight:600;">${S.radiusKm}km 约 ${fmtStu(stu)}</span></div>
     </div>
-
     <div class="metric-trio">
-      <div class="metric-trio-cell">
-        <div class="metric-trio-val">${within1.length}</div>
-        <div class="metric-trio-lbl">1km 院校</div>
-      </div>
-      <div class="metric-trio-cell">
-        <div class="metric-trio-val">${within2.length}</div>
-        <div class="metric-trio-lbl">2km 院校</div>
-      </div>
-      <div class="metric-trio-cell">
-        <div class="metric-trio-val">${within3.length}</div>
-        <div class="metric-trio-lbl">3km 院校</div>
-      </div>
+      <div class="metric-trio-cell"><div class="metric-trio-val">${near.filter((x) => x.distKm <= 1).length}</div><div class="metric-trio-lbl">1km 院校</div></div>
+      <div class="metric-trio-cell"><div class="metric-trio-val">${near.filter((x) => x.distKm <= 2).length}</div><div class="metric-trio-lbl">2km 院校</div></div>
+      <div class="metric-trio-cell"><div class="metric-trio-val">${near.filter((x) => x.distKm <= 3).length}</div><div class="metric-trio-lbl">3km 院校</div></div>
     </div>
-
-    <div class="inspector-list-title">
-      <span>${state.radiusKm} km 辐射圈内大中小学</span>
-      <span class="tabular">${activeList.length} 所</span>
-    </div>
-
-    <div class="near-list">
-      ${
-        activeList.length
-          ? activeList
-              .slice(0, 45)
-              .map(
-                (item) => `
-            <button type="button" class="near-row" data-school-id="${item.school.id}">
-              <span class="near-left">
-                <span class="stage-pill ${stageBadgeClass(item.school.bucket)}">${item.school.stage_label}</span>
-                <span class="near-name" title="${item.school.name}">${item.school.name}</span>
-              </span>
-              <span style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
-                <span class="enrollment-chip">${formatStudentsCompact(item.school.students)}人</span>
-                <span class="near-dist">${formatDist(item.distKm)}</span>
-              </span>
-            </button>
-          `
-              )
-              .join("")
-          : `<div style="font-size:12px;color:var(--fg-muted);padding:8px 0;">当前 ${state.radiusKm}km 半径内暂无已筛选院校。</div>`
-      }
-    </div>
-  `;
-
-  dom.inspectorBody.querySelectorAll("[data-school-id]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const sch = state.schools.find((s) => s.id === btn.dataset.schoolId);
-      if (sch) selectSchool(sch, true);
-    });
-  });
-
-  dom.inspector.hidden = false;
-  renderShowcaseCampusList();
-  updateDynamicSources();
-}
-
-function selectSchool(school, shouldFly = false) {
-  state.selectedSchool = school;
-  state.selectedStore = null;
-
-  if (shouldFly && map) {
-    map.flyTo({ center: [school.lng, school.lat], zoom: Math.max(map.getZoom(), 13.2), duration: 680 });
-  }
-
-  const nearest3 = (state.spatial.nearestBySchoolId.get(school.id) || []).slice(0, 3);
-  const topDist = nearest3[0]?.distKm ?? 999;
-  const isCovered = topDist <= state.radiusKm;
-
-  const accentVar =
-    school.bucket === "university"
-      ? "var(--stage-univ)"
-      : school.bucket === "primary" || school.bucket === "nine_year"
-      ? "var(--stage-primary)"
-      : school.bucket === "middle" || school.bucket === "complete_middle"
-      ? "var(--stage-middle)"
-      : "var(--stage-high)";
-
-  dom.inspectorStripe.style.background = accentVar;
-  dom.inspectorKicker.style.color = accentVar;
-  dom.inspectorKicker.textContent = `${school.stage_label} · ${school.city.replace("市", "")} ${school.district}`;
-  dom.inspectorTitle.textContent = school.name;
-  dom.inspectorSub.textContent = school.address || `${school.city}${school.district}`;
-
-  const opsBadge =
-    state.mode === "ops" && school.stage !== "university"
-      ? isCovered
-        ? `<span class="stage-pill stage-pill--brand">已在 ${state.radiusKm}km 覆盖内</span>`
-        : `<span class="stage-pill stage-pill--gap">空白学区（超 ${state.radiusKm}km）</span>`
-      : "";
-
-  const basisCls = school.enrollment_basis.includes("公开实查") ? "stage-pill--primary" : "stage-pill--middle";
-
-  dom.inspectorBody.innerHTML = `
-    <div style="display:flex;align-items:center;justify-content:space-between;padding:9px 11px;background:var(--bg-surface);border:1px solid var(--border-subtle);border-radius:var(--r-md);margin-bottom:10px;">
-      <div>
-        <div style="font-size:10.5px;color:var(--fg-muted);">在校生规模</div>
-        <div class="tabular" style="font-size:17px;font-weight:600;color:var(--fg-primary);">约 ${formatStudents(school.students)}</div>
-      </div>
-      <span class="stage-pill ${basisCls}">${school.enrollment_basis}</span>
-    </div>
-
-    <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;">
-      <span class="tabular" style="font-size:11.5px;color:var(--fg-muted);">${school.lng.toFixed(4)}°E, ${school.lat.toFixed(4)}°N</span>
-      ${opsBadge}
-    </div>
-
-    <div class="inspector-list-title">
-      <span>距离最近的 3 家小红本英语门店</span>
-      <span class="tabular">直线距离</span>
-    </div>
-
-    <div class="near-list">
-      ${nearest3
-        .map(
-          (item, i) => `
-          <button type="button" class="near-row" data-store-id="${item.store.id}">
-            <span class="near-left">
-              <img src="assets/xhb_wordmark.png" alt="" class="sym--store-img" style="height:12px;" />
-              <span class="near-name">${i + 1}. ${item.store.name}${item.store.manager ? ` (${item.store.manager})` : ""}</span>
-            </span>
-            <span class="near-dist">${formatDist(item.distKm)}</span>
-          </button>
-        `
-        )
-        .join("")}
-    </div>
-  `;
-
-  dom.inspectorBody.querySelectorAll("[data-store-id]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const st = state.stores.find((s) => s.id === btn.dataset.storeId);
-      if (st) selectStore(st, true);
-    });
-  });
-
-  dom.inspector.hidden = false;
-  updateDynamicSources();
-}
-
-function renderCandidatesInspector() {
-  if (state.candidates.length === 0) {
-    if (!state.selectedStore && !state.selectedSchool) dom.inspector.hidden = true;
-    return;
-  }
-  state.selectedStore = null;
-  state.selectedSchool = null;
-
-  dom.inspectorStripe.style.background = "var(--fg-primary)";
-  dom.inspectorKicker.style.color = "var(--fg-tertiary)";
-  dom.inspectorKicker.textContent = `模拟新选址试算 · ${state.radiusKm} km 半径`;
-  dom.inspectorTitle.textContent = `已放置 ${state.candidates.length} 个候选新店点位`;
-  dom.inspectorSub.textContent = "自动核算覆盖院校、生源总量及防老店重叠距离";
-
-  const cards = state.candidates.map((c) => {
-    const within = state.schools.filter((s) => haversineKm(c.lng, c.lat, s.lng, s.lat) <= state.radiusKm);
-    const k12Within = within.filter((s) => s.stage !== "university");
-    const stuTotal = k12Within.reduce((sum, s) => sum + (s.students || 0), 0);
-    const netNew = k12Within.filter(
-      (s) => (state.spatial.nearestBySchoolId.get(s.id)?.[0]?.distKm ?? 999) > state.radiusKm
-    );
-    const netNewStu = netNew.reduce((sum, s) => sum + (s.students || 0), 0);
-
-    let nearestStore = null;
-    let minStoreDist = 999;
-    state.stores.forEach((st) => {
-      const d = haversineKm(c.lng, c.lat, st.lng, st.lat);
-      if (d < minStoreDist) {
-        minStoreDist = d;
-        nearestStore = st;
-      }
-    });
-
-    const warnHtml =
-      minStoreDist < 2.0
-        ? `<div class="cand-warn">⚠ 距现有「${nearestStore.name}」仅 ${formatDist(minStoreDist)}，注意辐射重叠</div>`
-        : `<div style="margin-top:6px;font-size:11px;color:var(--stage-primary);">✓ 距最近老店「${nearestStore.name}」${formatDist(minStoreDist)}，无明显重叠</div>`;
-
-    return `
-      <div class="cand-card">
-        <div class="cand-head">
-          <span class="cand-badge">候选点 ${c.label}</span>
-          <button type="button" class="cand-del" data-del-cand="${c.id}">移除</button>
-        </div>
-        <div class="cand-stats">
-          <div>覆盖中小学：<span class="cand-stat-val">${k12Within.length} 所</span></div>
-          <div>净增空白校：<span class="cand-stat-val" style="color:var(--brand-red);">+${netNew.length} 所</span></div>
-          <div>圈内生源：<span class="cand-stat-val">${formatStudents(stuTotal)}</span></div>
-          <div>净增生源：<span class="cand-stat-val" style="color:var(--brand-red);">+${formatStudents(netNewStu)}</span></div>
-        </div>
-        ${warnHtml}
-      </div>
-    `;
-  });
-
-  dom.inspectorBody.innerHTML =
-    cards.join("") +
-    `<button type="button" class="masthead-action" id="clearAllCandBtn" style="width:100%;justify-content:center;margin-top:4px;">清空全部候选点</button>`;
-
-  dom.inspectorBody.querySelectorAll("[data-del-cand]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      state.candidates = state.candidates.filter((c) => c.id !== btn.dataset.delCand);
-      renderCandidatesInspector();
-      updateDynamicSources();
-    });
-  });
-
-  document.getElementById("clearAllCandBtn")?.addEventListener("click", () => {
-    state.candidates = [];
-    dom.inspector.hidden = true;
-    updateDynamicSources();
-  });
-
-  dom.inspector.hidden = false;
-}
-
-function closeInspector() {
-  state.selectedStore = null;
-  state.selectedSchool = null;
-  dom.inspector.hidden = true;
-  renderShowcaseCampusList();
-  updateDynamicSources();
-}
-
-// =============================================================================
-// Map Event Bindings
-// =============================================================================
-function bindMapInteractions() {
-  map.on("mousemove", "districts-fill", (e) => {
-    if (!e.features || !e.features.length) return;
-    if (hoveredDistrictId !== null) {
-      map.setFeatureState({ source: "districts", id: hoveredDistrictId }, { hover: false });
-    }
-    hoveredDistrictId = e.features[0].id;
-    map.setFeatureState({ source: "districts", id: hoveredDistrictId }, { hover: true });
-  });
-
-  map.on("mouseleave", "districts-fill", () => {
-    if (hoveredDistrictId !== null) {
-      map.setFeatureState({ source: "districts", id: hoveredDistrictId }, { hover: false });
-      hoveredDistrictId = null;
-    }
-  });
-
-  const showTip = (layer, htmlFn) => {
-    map.on("mouseenter", layer, (e) => {
-      if (!state.simActive && !state.rulerActive) map.getCanvas().style.cursor = "pointer";
-      const feat = e.features[0];
-      hoverPopup.setLngLat(feat.geometry.coordinates.slice()).setHTML(htmlFn(feat.properties)).addTo(map);
-    });
-    map.on("mouseleave", layer, () => {
-      if (!state.simActive && !state.rulerActive) map.getCanvas().style.cursor = "";
-      hoverPopup.remove();
-    });
-  };
-
-  showTip("stores-layer", (pr) => {
-    const mgr = pr.manager ? ` · 店长 ${pr.manager}` : "";
-    return `<strong>${pr.name}</strong><div style="color:var(--fg-muted);font-size:11px;">红杉树·小红本 · ${pr.district}${mgr}</div>`;
-  });
-
-  showTip("schools-points", (pr) => {
-    const stu = pr.students ? ` · 在校生约 ${formatStudents(Number(pr.students))} (${pr.enrollment_basis})` : "";
-    return `<strong>${pr.name}</strong><div style="color:var(--fg-muted);font-size:11px;">${pr.stage_label} · ${pr.district}${stu}</div>`;
-  });
-
-  showTip(
-    "communities-layer",
-    (pr) => `<strong>${pr.name}</strong><div style="color:var(--fg-muted);font-size:11px;">马鞍山${pr.kind} · ${pr.district}</div>`
+    <div class="inspector-list-title"><span>${S.radiusKm} km 辐射圈内大中小学</span><span class="tabular">${act.length} 所</span></div>
+    <div class="near-list">${act.length ? act.slice(0, 45).map((x) => `<button type="button" class="near-row" data-sch="${x.school.id}"><span class="near-left"><span class="stage-pill ${stageCls(x.school.stage)}">${x.school.stage_label}</span><span class="near-name">${x.school.name}</span></span><span style="display:flex;gap:6px;flex-shrink:0;"><span class="enrollment-chip">${fmtStuS(x.school.students)}人</span><span class="near-dist">${fmtDist(x.distKm)}</span></span></button>`).join("") : `<div style="font-size:12px;color:var(--fg-muted);padding:6px 0;">当前半径内暂无已筛选院校。</div>`}</div>`
   );
+  applyGpuFilters(); updateOverlays();
+}
 
-  map.on("click", "stores-layer", (e) => {
-    if (state.simActive || state.rulerActive) return;
-    const store = state.stores.find((s) => s.id === e.features[0].properties.id);
-    if (store) selectStore(store, false);
+function selectSchool(s, fly = false) {
+  S.selSchool = s; S.selStore = null;
+  if (fly && map) map.flyTo({ center: [s.lng, s.lat], zoom: Math.max(map.getZoom(), 13.2), duration: 600 });
+  const top3 = (S.spatial.nearBySch.get(s.id) || []).slice(0, 3);
+  const col = s.stage === "university" ? "var(--stage-univ)" : (s.stage === "primary" || s.stage === "nine_year") ? "var(--stage-primary)" : (s.stage === "middle" || s.stage === "complete_middle") ? "var(--stage-middle)" : "var(--stage-high)";
+  const badge = S.mode === "ops" && s.stage !== "university" ? (s.minDist <= S.radiusKm ? `<span class="stage-pill stage-pill--brand">已在 ${S.radiusKm}km 覆盖内</span>` : `<span class="stage-pill stage-pill--gap">空白学区（超 ${S.radiusKm}km）</span>`) : "";
+  showInspector(
+    col, `${s.stage_label} · ${s.city.replace("市", "")} ${s.district}`, s.name, s.address,
+    `<div style="display:flex;align-items:center;justify-content:space-between;padding:9px 11px;background:var(--bg-surface);border:1px solid var(--border-subtle);border-radius:var(--r-md);margin-bottom:10px;">
+      <div><div style="font-size:10.5px;color:var(--fg-muted);">在校生规模</div><div class="tabular" style="font-size:17px;font-weight:600;">约 ${fmtStu(s.students)}</div></div>
+      <span class="stage-pill ${s.basis.includes("公开") ? "stage-pill--primary" : "stage-pill--middle"}">${s.basis}</span>
+    </div>
+    <div style="display:flex;justify-content:space-between;margin-bottom:10px;"><span class="tabular" style="font-size:11.5px;color:var(--fg-muted);">${s.lng.toFixed(4)}°E, ${s.lat.toFixed(4)}°N</span>${badge}</div>
+    <div class="inspector-list-title"><span>距离最近的 3 家小红本门店</span><span class="tabular">直线距离</span></div>
+    <div class="near-list">${top3.map((x, i) => `<button type="button" class="near-row" data-sto="${x.store.id}"><span class="near-left"><img src="assets/xhb.webp" alt="" class="sym--store-img" style="height:12px;"/><span class="near-name">${i + 1}. ${x.store.name}${x.store.manager ? ` (${x.store.manager})` : ""}</span></span><span class="near-dist">${fmtDist(x.distKm)}</span></button>`).join("")}</div>`
+  );
+  applyGpuFilters(); updateOverlays();
+}
+
+function renderCandidates() {
+  if (!S.cands.length) { if (!S.selStore && !S.selSchool) $("inspector").hidden = true; return; }
+  S.selStore = S.selSchool = null;
+  const html = S.cands.map((c) => {
+    const k12 = S.schools.filter((s) => s.stage !== "university" && haversineKm(c.lng, c.lat, s.lng, s.lat) <= S.radiusKm);
+    const net = k12.filter((s) => s.minDist > S.radiusKm);
+    let ns = null, md = 999;
+    S.stores.forEach((st) => { const d = haversineKm(c.lng, c.lat, st.lng, st.lat); if (d < md) { md = d; ns = st; } });
+    return `<div class="cand-card"><div class="cand-head"><span class="cand-badge">候选点 ${c.label}</span><button type="button" class="cand-del" data-del="${c.id}">移除</button></div>
+      <div class="cand-stats"><div>覆盖中小学：<span class="cand-stat-val">${k12.length} 所</span></div><div>净增空白校：<span class="cand-stat-val" style="color:var(--brand-red);">+${net.length} 所</span></div><div>圈内生源：<span class="cand-stat-val">${fmtStu(k12.reduce((a, s) => a + s.students, 0))}</span></div><div>净增生源：<span class="cand-stat-val" style="color:var(--brand-red);">+${fmtStu(net.reduce((a, s) => a + s.students, 0))}</span></div></div>
+      ${md < 2 ? `<div class="cand-warn">⚠ 距「${ns.name}」仅 ${fmtDist(md)}，注意重叠</div>` : `<div style="margin-top:6px;font-size:11px;color:var(--stage-primary);">✓ 距最近老店「${ns.name}」${fmtDist(md)}，无明显重叠</div>`}</div>`;
+  }).join("") + `<button type="button" class="masthead-action" id="clearCandBtn" style="width:100%;justify-content:center;margin-top:4px;">清空全部候选点</button>`;
+  showInspector("var(--fg-primary)", `模拟新选址试算 · ${S.radiusKm} km`, `已放置 ${S.cands.length} 个候选点`, "自动测算覆盖生源及防老店重叠距离", html);
+}
+
+function bindMapEvents() {
+  map.on("mousemove", "districts-fill", (e) => {
+    if (!e.features?.length) return;
+    if (hovId !== null) map.setFeatureState({ source: "districts", id: hovId }, { hover: false });
+    hovId = e.features[0].id;
+    map.setFeatureState({ source: "districts", id: hovId }, { hover: true });
   });
-
-  map.on("click", "schools-points", (e) => {
-    if (state.simActive || state.rulerActive) return;
-    if (map.queryRenderedFeatures(e.point, { layers: ["stores-layer"] }).length > 0) return;
-    const school = state.schools.find((s) => s.id === e.features[0].properties.id);
-    if (school) selectSchool(school, false);
+  map.on("mouseleave", "districts-fill", () => {
+    if (hovId !== null) { map.setFeatureState({ source: "districts", id: hovId }, { hover: false }); hovId = null; }
   });
+  const tip = (layer, fn) => {
+    map.on("mouseenter", layer, (e) => { if (!S.sim && !S.ruler) map.getCanvas().style.cursor = "pointer"; popup.setLngLat(e.features[0].geometry.coordinates.slice()).setHTML(fn(e.features[0].properties)).addTo(map); });
+    map.on("mouseleave", layer, () => { if (!S.sim && !S.ruler) map.getCanvas().style.cursor = ""; popup.remove(); });
+  };
+  tip("stores-layer", (p) => `<strong>${p.name}</strong><div style="color:var(--fg-muted);font-size:11px;">红杉树·小红本 · ${p.district}${p.mgr ? ` · 店长 ${p.mgr}` : ""}</div>`);
+  tip("schools-points", (p) => `<strong>${p.name}</strong><div style="color:var(--fg-muted);font-size:11px;">${p.sl} · ${p.district} · 约 ${fmtStu(+p.stu)} (${p.basis})</div>`);
+  tip("communities-layer", (p) => `<strong>${p.name}</strong><div style="color:var(--fg-muted);font-size:11px;">马鞍山${p.kind} · ${p.district}</div>`);
 
+  map.on("click", "stores-layer", (e) => { if (!S.sim && !S.ruler) { const st = S.stores.find((x) => x.id === e.features[0].properties.id); if (st) selectStore(st); } });
+  map.on("click", "schools-points", (e) => { if (!S.sim && !S.ruler && !map.queryRenderedFeatures(e.point, { layers: ["stores-layer"] }).length) { const s = S.schools.find((x) => x.id === e.features[0].properties.id); if (s) selectSchool(s); } });
   map.on("click", (e) => {
     const { lng, lat } = e.lngLat;
-
-    if (state.rulerActive) {
-      if (state.rulerPoints.length >= 2) state.rulerPoints = [[lng, lat]];
-      else state.rulerPoints.push([lng, lat]);
-      if (state.rulerPoints.length === 1) {
-        dom.stageBannerText.textContent = "两点测距：已定起点 A，请点击终点 B";
-      } else {
-        const d = haversineKm(state.rulerPoints[0][0], state.rulerPoints[0][1], state.rulerPoints[1][0], state.rulerPoints[1][1]);
-        dom.stageBannerText.textContent = `测距结果：${formatDist(d)}（点击地图可重新选点）`;
-      }
-      updateDynamicSources();
-      return;
-    }
-
-    if (state.simActive && state.mode === "ops") {
-      const letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
-      state.candidates.push({
-        id: `CAND-${Date.now()}`,
-        label: letters[state.candidates.length % letters.length],
-        lng: Number(lng.toFixed(6)),
-        lat: Number(lat.toFixed(6)),
-      });
-      renderCandidatesInspector();
-      updateDynamicSources();
+    if (S.ruler) {
+      S.rPts = S.rPts.length >= 2 ? [[lng, lat]] : [...S.rPts, [lng, lat]];
+      $("stageBannerText").textContent = S.rPts.length === 1 ? "两点测距：已定起点 A，请点击终点 B" : `测距结果：${fmtDist(haversineKm(S.rPts[0][0], S.rPts[0][1], S.rPts[1][0], S.rPts[1][1]))}（可继续选点）`;
+      updateOverlays();
+    } else if (S.sim && S.mode === "ops") {
+      S.cands.push({ id: `C${Date.now()}`, label: "ABCDEFGHIJKLMNOPQRSTUVWXYZ"[S.cands.length % 26], lng: +lng.toFixed(5), lat: +lat.toFixed(5) });
+      renderCandidates(); updateOverlays();
     }
   });
 }
 
-// =============================================================================
-// UI Controls, Search & Export Studio
-// =============================================================================
-function setMode(mode) {
-  state.mode = mode;
-  document.documentElement.setAttribute("data-mode", mode);
-  dom.modeOpsBtn.classList.toggle("is-active", mode === "ops");
-  dom.modeShowcaseBtn.classList.toggle("is-active", mode === "showcase");
-  dom.modeOpsBtn.setAttribute("aria-selected", String(mode === "ops"));
-  dom.modeShowcaseBtn.setAttribute("aria-selected", String(mode === "showcase"));
-  if (mode === "showcase") {
-    exitInteractiveTools();
-    if (state.candidates.length > 0 && !state.selectedStore && !state.selectedSchool) dom.inspector.hidden = true;
-  }
-  syncAllUI();
-}
-
-function setTheme(theme) {
-  state.theme = theme;
-  document.documentElement.setAttribute("data-theme", theme);
-  dom.themeToggleBtn.textContent = theme === "dark" ? "暖纸" : "暗室";
-  dom.brandLogoImg.src = theme === "dark" ? "assets/xhb_logo_dark.png" : "assets/xhb_logo.png";
-  reloadMapTheme();
-}
-
-function exitInteractiveTools() {
-  state.simActive = false;
-  state.rulerActive = false;
-  state.rulerPoints = [];
-  dom.simSiteBtn.classList.remove("is-active");
-  dom.simSiteBtnText.textContent = "模拟新选址点（测算生源与防蚕食）";
-  dom.rulerBtn.classList.remove("is-active");
-  dom.stageBanner.hidden = true;
+function exitTools() {
+  S.sim = S.ruler = false; S.rPts = [];
+  $("simSiteBtn").classList.remove("is-active"); $("simSiteBtnText").textContent = "模拟新选址点（测算生源与防蚕食）";
+  $("rulerBtn").classList.remove("is-active"); $("stageBanner").hidden = true;
   if (map) map.getCanvas().style.cursor = "";
-  updateDynamicSources();
+  updateOverlays();
 }
 
-function toggleSimulator() {
-  if (state.simActive) return exitInteractiveTools();
-  exitInteractiveTools();
-  state.simActive = true;
-  dom.simSiteBtn.classList.add("is-active");
-  dom.simSiteBtnText.textContent = "模拟选址中 · 点击地图落点";
-  dom.stageBannerText.textContent = "模拟选址：点击地图放置候选新店，实时测算生源与防重叠";
-  dom.stageBanner.hidden = false;
-  if (map) map.getCanvas().style.cursor = "crosshair";
+function runSearch() {
+  const q = $("searchInput").value.trim().toLowerCase();
+  $("searchClearBtn").classList.toggle("is-visible", !!q); $("searchKbd").style.display = q ? "none" : "";
+  if (!q) { $("searchDropdown").hidden = true; S.sRes = []; S.sIdx = -1; return; }
+  const st = S.stores.filter((x) => x.name.toLowerCase().includes(q) || x.district.includes(q) || (x.manager || "").toLowerCase().includes(q) || x.landmark.toLowerCase().includes(q)).slice(0, 7).map((i) => ({ k: "st", i }));
+  const sc = S.schools.filter((x) => x.name.toLowerCase().includes(q) || x.district.includes(q)).slice(0, 8).map((i) => ({ k: "sc", i }));
+  const cm = S.communities.filter((x) => x.name.toLowerCase().includes(q)).slice(0, 5).map((i) => ({ k: "cm", i }));
+  S.sRes = [...st, ...sc, ...cm]; S.sIdx = S.sRes.length ? 0 : -1;
+  let g = 0, html = "";
+  const grp = (lbl, list, rowFn) => { if (!list.length) return; html += `<div class="search-group-label">${lbl}</div>` + list.map((m) => `<button type="button" class="search-item ${g === S.sIdx ? "is-highlighted" : ""}" data-sidx="${g++}">${rowFn(m.i)}</button>`).join(""); };
+  grp("小红本英语门店", st, (x) => `<span class="search-item-main"><img src="assets/xhb.webp" alt="" class="sym--store-img" style="height:11px;"/><span class="search-item-name">${x.name}</span></span><span class="search-item-meta">${x.district}${x.manager ? ` · ${x.manager}` : ""}</span>`);
+  grp("宁马大中小学", sc, (x) => `<span class="search-item-main"><span class="sym sym--${x.stage === "university" ? "univ" : (x.stage === "primary" || x.stage === "nine_year") ? "primary" : (x.stage === "middle" || x.stage === "complete_middle") ? "middle" : "high"}"></span><span class="search-item-name">${x.name}</span></span><span class="search-item-meta">${x.stage_label} · ${fmtStuS(x.students)}人</span>`);
+  grp("马鞍山社区", cm, (x) => `<span class="search-item-main"><span class="sym sym--comm"></span><span class="search-item-name">${x.name}</span></span><span class="search-item-meta">${x.district}</span>`);
+  $("searchDropdown").innerHTML = html || `<div style="padding:12px;font-size:12px;color:var(--fg-muted);text-align:center;">未找到匹配结果</div>`;
+  $("searchDropdown").hidden = false;
 }
 
-function toggleRuler() {
-  if (state.rulerActive) return exitInteractiveTools();
-  exitInteractiveTools();
-  state.rulerActive = true;
-  state.rulerPoints = [];
-  dom.rulerBtn.classList.add("is-active");
-  dom.stageBannerText.textContent = "两点测距：请在地图上依次点击起点 A 与终点 B";
-  dom.stageBanner.hidden = false;
-  if (map) map.getCanvas().style.cursor = "crosshair";
+function pickSearch(idx) {
+  const r = S.sRes[idx]; if (!r) return;
+  $("searchDropdown").hidden = true; $("searchInput").blur();
+  if (r.k === "st") { S.layers.stores = true; selectStore(r.i, true); }
+  else if (r.k === "sc") { Object.assign(S.layers, { primary: true, middle: true, high: true, university: true }); selectSchool(r.i, true); }
+  else { S.layers.communities = true; map?.flyTo({ center: [r.i.lng, r.i.lat], zoom: 13.8, duration: 600 }); }
+  syncUI();
 }
 
-function updateSearchDropdown() {
-  const q = dom.searchInput.value.trim().toLowerCase();
-  dom.searchClearBtn.classList.toggle("is-visible", q.length > 0);
-  dom.searchKbd.style.display = q.length > 0 ? "none" : "";
-
-  if (!q) {
-    dom.searchDropdown.hidden = true;
-    state.searchResults = [];
-    state.searchIndex = -1;
-    return;
-  }
-
-  const matchedStores = state.stores
-    .filter(
-      (st) =>
-        st.name.toLowerCase().includes(q) ||
-        st.district.includes(q) ||
-        st.city.includes(q) ||
-        (st.manager && st.manager.toLowerCase().includes(q)) ||
-        st.landmark.toLowerCase().includes(q)
-    )
-    .slice(0, 7)
-    .map((st) => ({ kind: "store", item: st }));
-
-  const matchedSchools = state.schools
-    .filter((s) => s.name.toLowerCase().includes(q) || s.district.includes(q))
-    .slice(0, 8)
-    .map((s) => ({ kind: "school", item: s }));
-
-  const matchedComms = state.communities
-    .filter((c) => c.name.toLowerCase().includes(q))
-    .slice(0, 5)
-    .map((c) => ({ kind: "comm", item: c }));
-
-  state.searchResults = [...matchedStores, ...matchedSchools, ...matchedComms];
-  state.searchIndex = state.searchResults.length > 0 ? 0 : -1;
-
-  if (state.searchResults.length === 0) {
-    dom.searchDropdown.innerHTML = `<div style="padding:12px;font-size:12px;color:var(--fg-muted);text-align:center;">未找到匹配的院校、门店、店长或社区</div>`;
-    dom.searchDropdown.hidden = false;
-    return;
-  }
-
-  let html = "";
-  let g = 0;
-  if (matchedStores.length) {
-    html += `<div class="search-group-label">小红本英语门店</div>`;
-    matchedStores.forEach((m) => {
-      const meta = m.item.manager ? `${m.item.district} · ${m.item.manager}` : m.item.district;
-      html += `<button type="button" class="search-item ${g === state.searchIndex ? "is-highlighted" : ""}" data-sidx="${g}">
-        <span class="search-item-main"><img src="assets/xhb_wordmark.png" alt="" class="sym--store-img" style="height:11px;" /><span class="search-item-name">${m.item.name}</span></span>
-        <span class="search-item-meta">${meta}</span></button>`;
-      g++;
-    });
-  }
-  if (matchedSchools.length) {
-    html += `<div class="search-group-label">宁马大中小学</div>`;
-    matchedSchools.forEach((m) => {
-      const symCls =
-        m.item.bucket === "university"
-          ? "sym--univ"
-          : m.item.bucket === "primary" || m.item.bucket === "nine_year"
-          ? "sym--primary"
-          : m.item.bucket === "middle" || m.item.bucket === "complete_middle"
-          ? "sym--middle"
-          : "sym--high";
-      html += `<button type="button" class="search-item ${g === state.searchIndex ? "is-highlighted" : ""}" data-sidx="${g}">
-        <span class="search-item-main"><span class="sym ${symCls}"></span><span class="search-item-name">${m.item.name}</span></span>
-        <span class="search-item-meta">${m.item.stage_label} · ${formatStudentsCompact(m.item.students)}人</span></button>`;
-      g++;
-    });
-  }
-  if (matchedComms.length) {
-    html += `<div class="search-group-label">马鞍山社区板块</div>`;
-    matchedComms.forEach((m) => {
-      html += `<button type="button" class="search-item ${g === state.searchIndex ? "is-highlighted" : ""}" data-sidx="${g}">
-        <span class="search-item-main"><span class="sym sym--comm"></span><span class="search-item-name">${m.item.name}</span></span>
-        <span class="search-item-meta">${m.item.district}</span></button>`;
-      g++;
-    });
-  }
-
-  dom.searchDropdown.innerHTML = html;
-  dom.searchDropdown.hidden = false;
-  dom.searchDropdown.querySelectorAll(".search-item").forEach((btn) => {
-    btn.addEventListener("click", () => pickSearchResult(Number(btn.dataset.sidx)));
-  });
-}
-
-function pickSearchResult(idx) {
-  const rec = state.searchResults[idx];
-  if (!rec) return;
-  dom.searchDropdown.hidden = true;
-  dom.searchInput.blur();
-  if (rec.kind === "store") {
-    state.layers.stores = true;
-    selectStore(rec.item, true);
-  } else if (rec.kind === "school") {
-    state.layers.primary = true;
-    state.layers.middle = true;
-    state.layers.high = true;
-    state.layers.university = true;
-    selectSchool(rec.item, true);
-  } else if (rec.kind === "comm") {
-    state.layers.communities = true;
-    map?.flyTo({ center: [rec.item.lng, rec.item.lat], zoom: 13.8, duration: 680 });
-  }
-  syncAllUI();
-}
-
-function getExportOptions(scale) {
-  const schools = getFilteredSchools();
-  const stores = getFilteredStores();
-  const students = schools.reduce((sum, s) => sum + (s.students || 0), 0);
-  const scopeLabel = state.selectedDistrict
-    ? `${state.selectedCity === "all" ? "" : state.selectedCity}${state.selectedDistrict}`
-    : state.selectedCity === "all"
-    ? "宁马双城 17 区县"
-    : state.selectedCity;
-
+function exportOpts(scale) {
+  const visSch = S.schools.filter((s) => inScope(s) && stageOk(s.stage));
+  const visSto = S.layers.stores ? S.stores.filter(inScope) : [];
   return {
-    ratio: state.exportRatio,
-    scale,
-    includeFrame: state.exportFrame,
-    title: dom.exportTitleInput.value.trim() || "小红本英语 · 宁马双城大中小学与校区战略图谱",
-    subtitle: state.config?.atlas_subtitle || "NANJING & MA'ANSHAN K-16 SCHOOLS & 76 CAMPUSES",
-    theme: state.theme,
-    stats: { stores: stores.length, schools: schools.length, students, scopeLabel },
-    showGapLegend: state.mode === "ops" && state.highlightGaps,
-    showUnivLegend: state.layers.university,
-    showCommLegend: state.layers.communities,
+    ratio: S.exRatio, scale, frame: S.exFrame, theme: S.theme,
+    title: $("exportTitleInput").value.trim() || S.title, subtitle: S.sub,
+    stats: { stores: visSto.length, schools: visSch.length, students: visSch.reduce((a, s) => a + s.students, 0), scope: S.district || (S.city === "all" ? "宁马双城 17 区县" : S.city) },
+    flags: { univ: S.layers.university, comm: S.layers.communities, gap: S.mode === "ops" && S.gaps },
   };
 }
 
-function refreshExportPreview() {
+function refreshExport() {
   if (!map) return;
-  const canvas = composeAtlasPoster(map, getExportOptions(1));
-  dom.exportPreviewImg.src = canvas.toDataURL("image/png");
-  dom.exportStatus.textContent = `输出规格：${Math.round(canvas.width * state.exportScale)} × ${Math.round(canvas.height * state.exportScale)} px (${state.exportScale}x PNG)`;
+  const c = composePoster(map, exportOpts(1));
+  $("exportPreviewImg").src = c.toDataURL("image/png");
+  $("exportStatus").textContent = `输出规格：${Math.round(c.width * S.exScale)} × ${Math.round(c.height * S.exScale)} px (${S.exScale}x PNG)`;
 }
 
-function downloadExportPNG() {
-  if (!map) return;
-  dom.exportStatus.textContent = "正在渲染超清出版级 PNG…";
-  requestAnimationFrame(() => {
-    const canvas = composeAtlasPoster(map, getExportOptions(state.exportScale));
-    const link = document.createElement("a");
-    const stamp = new Date().toISOString().slice(0, 10);
-    link.download = `小红本英语_宁马双城图谱_${state.exportRatio}_${state.exportScale}x_${stamp}.png`;
-    link.href = canvas.toDataURL("image/png");
-    link.click();
-    dom.exportStatus.textContent = `已导出 ${canvas.width} × ${canvas.height} px 高清图`;
-  });
-}
-
-function bindUIEvents() {
-  dom.modeOpsBtn.addEventListener("click", () => setMode("ops"));
-  dom.modeShowcaseBtn.addEventListener("click", () => setMode("showcase"));
-  dom.themeToggleBtn.addEventListener("click", () => setTheme(state.theme === "light" ? "dark" : "light"));
-
-  dom.citySwitch.querySelectorAll(".city-btn").forEach((btn) => {
-    btn.addEventListener("click", () => selectCity(btn.dataset.city));
-  });
-
-  dom.sidebarToggleBtn.addEventListener("click", () => {
-    dom.sidebar.classList.toggle("is-collapsed");
-    setTimeout(() => map && map.resize(), 250);
-  });
-
-  document.querySelectorAll(".layer-chip").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const k = btn.dataset.layer;
-      state.layers[k] = !state.layers[k];
-      syncAllUI();
-    });
-  });
-
-  dom.resetFiltersBtn.addEventListener("click", () => {
-    state.layers = { stores: true, primary: true, middle: true, high: true, university: true, communities: true };
-    state.selectedDistrict = "";
-    state.showAllRings = false;
-    state.highlightGaps = false;
-    dom.allRingsToggle.checked = false;
-    dom.gapHighlightToggle.checked = false;
-    fitScopeBounds(false);
-    syncAllUI();
-  });
-
-  dom.radiusPills.querySelectorAll(".pill-opt").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      state.radiusKm = Number(btn.dataset.km);
-      dom.radiusPills.querySelectorAll(".pill-opt").forEach((b) => b.classList.remove("is-active"));
-      btn.classList.add("is-active");
-      if (state.selectedStore) selectStore(state.selectedStore, false);
-      else if (state.selectedSchool) selectSchool(state.selectedSchool, false);
-      else if (state.candidates.length) renderCandidatesInspector();
-      syncAllUI();
-    });
-  });
-
-  dom.allRingsToggle.addEventListener("change", () => {
-    state.showAllRings = dom.allRingsToggle.checked;
-    updateDynamicSources();
-  });
-
-  dom.gapHighlightToggle.addEventListener("change", () => {
-    state.highlightGaps = dom.gapHighlightToggle.checked;
-    syncAllUI();
-  });
-
-  dom.simSiteBtn.addEventListener("click", toggleSimulator);
-  dom.rulerBtn.addEventListener("click", toggleRuler);
-  dom.stageBannerClearBtn.addEventListener("click", exitInteractiveTools);
-
-  const clearDist = () => {
-    state.selectedDistrict = "";
-    fitScopeBounds(false);
-    syncAllUI();
+function bindUI() {
+  const setMode = (m) => {
+    S.mode = m; document.documentElement.setAttribute("data-mode", m);
+    $("modeOpsBtn").classList.toggle("is-active", m === "ops"); $("modeShowcaseBtn").classList.toggle("is-active", m === "showcase");
+    if (m === "showcase") { exitTools(); if (S.cands.length && !S.selStore && !S.selSchool) $("inspector").hidden = true; }
+    syncUI();
   };
-  dom.clearDistrictBtn.addEventListener("click", clearDist);
-  dom.showcaseAllCityBtn.addEventListener("click", clearDist);
+  const setTheme = (t) => {
+    S.theme = t; document.documentElement.setAttribute("data-theme", t); $("themeToggleBtn").textContent = t === "dark" ? "暖纸" : "暗室";
+    const cam = { center: map.getCenter(), zoom: map.getZoom(), bearing: map.getBearing(), pitch: map.getPitch() };
+    let done = false;
+    const restore = async () => { if (done || map.getSource("stores")) return; done = true; await mountAllLayers(true); map.jumpTo(cam); };
+    map.once("style.load", restore); map.once("idle", restore);
+    map.setStyle(buildMapStyle(t, S.online), { diff: false });
+  };
 
-  dom.inspectorCloseBtn.addEventListener("click", closeInspector);
-  dom.zoomInBtn.addEventListener("click", () => map && map.zoomIn({ duration: 260 }));
-  dom.zoomOutBtn.addEventListener("click", () => map && map.zoomOut({ duration: 260 }));
-  dom.resetViewBtn.addEventListener("click", () => fitScopeBounds(false));
+  $("modeOpsBtn").onclick = () => setMode("ops");
+  $("modeShowcaseBtn").onclick = () => setMode("showcase");
+  $("themeToggleBtn").onclick = () => setTheme(S.theme === "light" ? "dark" : "light");
+  $("sidebarToggleBtn").onclick = () => { $("sidebar").classList.toggle("is-collapsed"); setTimeout(() => map?.resize(), 230); };
 
-  dom.searchInput.addEventListener("input", updateSearchDropdown);
-  dom.searchClearBtn.addEventListener("click", () => {
-    dom.searchInput.value = "";
-    updateSearchDropdown();
-    dom.searchInput.focus();
-  });
-  dom.searchInput.addEventListener("keydown", (e) => {
-    if (dom.searchDropdown.hidden || state.searchResults.length === 0) return;
-    if (e.key === "ArrowDown") {
-      e.preventDefault();
-      state.searchIndex = (state.searchIndex + 1) % state.searchResults.length;
-      updateSearchDropdown();
-    } else if (e.key === "ArrowUp") {
-      e.preventDefault();
-      state.searchIndex = (state.searchIndex - 1 + state.searchResults.length) % state.searchResults.length;
-      updateSearchDropdown();
-    } else if (e.key === "Enter") {
-      e.preventDefault();
-      pickSearchResult(state.searchIndex >= 0 ? state.searchIndex : 0);
-    }
-  });
-  document.addEventListener("click", (e) => {
-    if (!e.target.closest(".search-wrap")) dom.searchDropdown.hidden = true;
-  });
+  $("citySwitch").onclick = (e) => {
+    const b = e.target.closest(".city-btn"); if (!b) return;
+    S.city = b.dataset.city; S.district = "";
+    $("citySwitch").querySelectorAll(".city-btn").forEach((x) => x.classList.toggle("is-active", x === b));
+    fitScope(); syncUI();
+  };
+  document.querySelectorAll(".layer-chip").forEach((b) => (b.onclick = () => { S.layers[b.dataset.layer] = !S.layers[b.dataset.layer]; syncUI(); }));
+  $("resetFiltersBtn").onclick = () => {
+    S.layers = { stores: true, primary: true, middle: true, high: true, university: true, communities: true };
+    S.district = ""; S.allRings = S.gaps = false; $("allRingsToggle").checked = $("gapHighlightToggle").checked = false;
+    fitScope(); syncUI();
+  };
+  $("radiusPills").onclick = (e) => {
+    const b = e.target.closest(".pill-opt"); if (!b) return;
+    S.radiusKm = +b.dataset.km;
+    $("radiusPills").querySelectorAll(".pill-opt").forEach((x) => x.classList.toggle("is-active", x === b));
+    if (S.selStore) selectStore(S.selStore); else if (S.selSchool) selectSchool(S.selSchool); else if (S.cands.length) renderCandidates();
+    syncUI();
+  };
+  $("allRingsToggle").onchange = () => { S.allRings = $("allRingsToggle").checked; updateOverlays(); };
+  $("gapHighlightToggle").onchange = () => { S.gaps = $("gapHighlightToggle").checked; syncUI(); };
+  $("simSiteBtn").onclick = () => { if (S.sim) return exitTools(); exitTools(); S.sim = true; $("simSiteBtn").classList.add("is-active"); $("simSiteBtnText").textContent = "模拟选址中 · 点击地图落点"; $("stageBannerText").textContent = "模拟选址：点击地图放置候选新店，实时测算生源与防重叠"; $("stageBanner").hidden = false; map.getCanvas().style.cursor = "crosshair"; };
+  $("rulerBtn").onclick = () => { if (S.ruler) return exitTools(); exitTools(); S.ruler = true; $("rulerBtn").classList.add("is-active"); $("stageBannerText").textContent = "两点测距：请依次点击起点 A 与终点 B"; $("stageBanner").hidden = false; map.getCanvas().style.cursor = "crosshair"; };
+  $("stageBannerClearBtn").onclick = exitTools;
+  $("clearDistrictBtn").onclick = $("showcaseAllCityBtn").onclick = () => { S.district = ""; fitScope(); syncUI(); };
+  $("inspectorCloseBtn").onclick = () => { S.selStore = S.selSchool = null; $("inspector").hidden = true; applyGpuFilters(); updateOverlays(); };
+  $("zoomInBtn").onclick = () => map?.zoomIn({ duration: 240 });
+  $("zoomOutBtn").onclick = () => map?.zoomOut({ duration: 240 });
+  $("resetViewBtn").onclick = () => fitScope();
 
-  dom.openExportBtn.addEventListener("click", () => {
-    dom.exportModal.hidden = false;
-    refreshExportPreview();
-  });
-  dom.exportCloseBtn.addEventListener("click", () => (dom.exportModal.hidden = true));
-  dom.exportModal.addEventListener("click", (e) => {
-    if (e.target === dom.exportModal) dom.exportModal.hidden = true;
-  });
-  dom.exportRatioGrid.querySelectorAll(".ratio-btn").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      state.exportRatio = btn.dataset.ratio;
-      dom.exportRatioGrid.querySelectorAll(".ratio-btn").forEach((b) => b.classList.remove("is-active"));
-      btn.classList.add("is-active");
-      refreshExportPreview();
-    });
-  });
-  dom.exportScalePills.querySelectorAll(".pill-opt").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      state.exportScale = Number(btn.dataset.scale);
-      dom.exportScalePills.querySelectorAll(".pill-opt").forEach((b) => b.classList.remove("is-active"));
-      btn.classList.add("is-active");
-      refreshExportPreview();
-    });
-  });
-  dom.exportFrameToggle.addEventListener("change", () => {
-    state.exportFrame = dom.exportFrameToggle.checked;
-    refreshExportPreview();
-  });
-  dom.exportTitleInput.addEventListener("input", refreshExportPreview);
-  dom.exportRefreshBtn.addEventListener("click", refreshExportPreview);
-  dom.exportDownloadBtn.addEventListener("click", downloadExportPNG);
+  // Delegated listeners (zero per-row listener churn!)
+  $("districtTableBody").onclick = (e) => { const tr = e.target.closest(".district-row"); if (tr) { S.district = S.district === tr.dataset.dist ? "" : tr.dataset.dist; fitScope(); syncUI(); } };
+  $("showcaseCampusList").onclick = (e) => { const b = e.target.closest("[data-sid]"); if (b) { const st = S.stores.find((x) => x.id === b.dataset.sid); if (st) selectStore(st, true); } };
+  $("inspectorBody").onclick = (e) => {
+    const sch = e.target.closest("[data-sch]"), sto = e.target.closest("[data-sto]"), del = e.target.closest("[data-del]");
+    if (sch) { const s = S.schools.find((x) => x.id === sch.dataset.sch); if (s) selectSchool(s, true); }
+    else if (sto) { const st = S.stores.find((x) => x.id === sto.dataset.sto); if (st) selectStore(st, true); }
+    else if (del) { S.cands = S.cands.filter((c) => c.id !== del.dataset.del); renderCandidates(); updateOverlays(); }
+    else if (e.target.id === "clearCandBtn") { S.cands = []; $("inspector").hidden = true; updateOverlays(); }
+  };
+
+  $("searchInput").oninput = runSearch;
+  $("searchClearBtn").onclick = () => { $("searchInput").value = ""; runSearch(); $("searchInput").focus(); };
+  $("searchDropdown").onclick = (e) => { const b = e.target.closest(".search-item"); if (b) pickSearch(+b.dataset.sidx); };
+  $("searchInput").onkeydown = (e) => {
+    if ($("searchDropdown").hidden || !S.sRes.length) return;
+    if (e.key === "ArrowDown") { e.preventDefault(); S.sIdx = (S.sIdx + 1) % S.sRes.length; runSearch(); }
+    else if (e.key === "ArrowUp") { e.preventDefault(); S.sIdx = (S.sIdx - 1 + S.sRes.length) % S.sRes.length; runSearch(); }
+    else if (e.key === "Enter") { e.preventDefault(); pickSearch(Math.max(0, S.sIdx)); }
+  };
+  document.addEventListener("click", (e) => { if (!e.target.closest(".search-wrap")) $("searchDropdown").hidden = true; });
+
+  // Export Studio
+  $("openExportBtn").onclick = () => { $("exportModal").hidden = false; refreshExport(); };
+  $("exportCloseBtn").onclick = () => ($("exportModal").hidden = true);
+  $("exportModal").onclick = (e) => { if (e.target === $("exportModal")) $("exportModal").hidden = true; };
+  $("exportRatioGrid").onclick = (e) => { const b = e.target.closest(".ratio-btn"); if (!b) return; S.exRatio = b.dataset.ratio; $("exportRatioGrid").querySelectorAll(".ratio-btn").forEach((x) => x.classList.toggle("is-active", x === b)); refreshExport(); };
+  $("exportScalePills").onclick = (e) => { const b = e.target.closest(".pill-opt"); if (!b) return; S.exScale = +b.dataset.scale; $("exportScalePills").querySelectorAll(".pill-opt").forEach((x) => x.classList.toggle("is-active", x === b)); refreshExport(); };
+  $("exportFrameToggle").onchange = () => { S.exFrame = $("exportFrameToggle").checked; refreshExport(); };
+  $("exportTitleInput").oninput = refreshExport;
+  $("exportRefreshBtn").onclick = refreshExport;
+  $("exportDownloadBtn").onclick = () => {
+    const c = composePoster(map, exportOpts(S.exScale)), a = document.createElement("a");
+    a.download = `小红本英语_宁马双城图谱_${S.exRatio}_${S.exScale}x.png`; a.href = c.toDataURL("image/png"); a.click();
+    $("exportStatus").textContent = `已导出 ${c.width} × ${c.height} px 高清图`;
+  };
 
   document.addEventListener("keydown", (e) => {
-    const typing = ["INPUT", "TEXTAREA"].includes(document.activeElement?.tagName);
-    if (e.key === "/" && !typing) {
-      e.preventDefault();
-      dom.sidebar.classList.remove("is-collapsed");
-      dom.searchInput.focus();
-    } else if (e.key === "Escape") {
-      if (!dom.exportModal.hidden) dom.exportModal.hidden = true;
-      else if (state.simActive || state.rulerActive) exitInteractiveTools();
-      else if (!dom.inspector.hidden) closeInspector();
-    } else if ((e.key === "d" || e.key === "D") && !typing) {
-      setTheme(state.theme === "light" ? "dark" : "light");
-    }
+    const t = ["INPUT", "TEXTAREA"].includes(document.activeElement?.tagName);
+    if (e.key === "/" && !t) { e.preventDefault(); $("sidebar").classList.remove("is-collapsed"); $("searchInput").focus(); }
+    else if (e.key === "Escape") { if (!$("exportModal").hidden) $("exportModal").hidden = true; else if (S.sim || S.ruler) exitTools(); else if (!$("inspector").hidden) $("inspectorCloseBtn").click(); }
+    else if ((e.key === "d" || e.key === "D") && !t) setTheme(S.theme === "light" ? "dark" : "light");
   });
 }
 
-async function bootstrap() {
-  try {
-    await loadAllData();
-    bindUIEvents();
-    initMap();
-  } catch (err) {
-    console.error("Atlas bootstrap error:", err);
-    document.body.innerHTML = `<div style="padding:48px;font-family:sans-serif;max-width:560px;margin:auto;">
-      <h2>小红本英语 · 宁马双城图谱加载提示</h2>
-      <p>请通过 HTTP 服务打开本页面。</p>
-      <pre style="font-size:12px;color:#73726c;">${String(err)}</pre>
-    </div>`;
-  }
-}
-
-bootstrap();
+// Parallel Boot: WebGL Map & Gzipped Data initialize simultaneously!
+bindUI();
+map = new maplibregl.Map({
+  container: "map", style: buildMapStyle("light", true), center: [118.6, 31.88], zoom: 8.8,
+  minZoom: 7.8, maxZoom: 17.5, maxBounds: [[117.2, 30.7], [120.2, 33.2]],
+  preserveDrawingBuffer: true, fadeDuration: 0, attributionControl: false,
+});
+map.addControl(new maplibregl.ScaleControl({ maxWidth: 110, unit: "metric" }), "bottom-left");
+map.addControl(new maplibregl.AttributionControl({ compact: true, customAttribution: "红杉树·小红本 · 宁马双城标准行政图谱" }), "bottom-right");
+const scEl = document.querySelector(".maplibregl-ctrl-bottom-left");
+if (scEl) { scEl.style.bottom = "50px"; scEl.style.left = "4px"; }
+popup = new maplibregl.Popup({ closeButton: false, closeOnClick: false, offset: 14 });
+let tileErrs = 0;
+map.on("error", (e) => { if (S.online && e?.sourceId === "omt" && ++tileErrs >= 3) { S.online = false; map.setStyle(buildMapStyle(S.theme, false), { diff: false }); } });
+map.on("load", () => { mapReady = true; if (dataReady) mountAllLayers(); });
+loadData().catch((err) => { console.error(err); });
