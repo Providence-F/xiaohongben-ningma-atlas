@@ -8,6 +8,13 @@ import {
 } from "./core.js";
 
 const $ = (id) => document.getElementById(id);
+const isMobile = () => window.innerWidth <= 900;
+const hasHover = () => window.matchMedia("(hover: hover)").matches;
+function setDrawerOpen(open) {
+  $("sidebar").classList.toggle("is-collapsed", !open);
+  if ($("drawerBackdrop")) $("drawerBackdrop").hidden = !(open && isMobile());
+  setTimeout(() => map?.resize(), 240);
+}
 const S = {
   title: "", sub: "", bb: null, districts: [], districtsGeo: null, maskGeo: null, outlineGeo: null,
   schools: [], communities: [], stores: [], spatial: null,
@@ -36,8 +43,10 @@ async function loadData() {
     fetchGzipJson("data/atlas.json.gz"),
     fetch("data/stores.csv").then((r) => r.text()),
   ]);
-  S.title = atlas.title; S.sub = atlas.sub; S.bb = atlas.bb;
-  $("exportTitleInput").value = atlas.title;
+  S.title = "小红本英语 · 南京·马鞍山校区与院校分布图";
+  S.sub = "NANJING & MA'ANSHAN · CAMPUS & SCHOOL DISTRIBUTION MAP · 2026";
+  S.bb = atlas.bb;
+  $("exportTitleInput").value = S.title;
 
   S.districts = atlas.d.map((d, i) => ({
     id: i + 1, name: d.n, city: d.c === 0 ? "南京市" : "马鞍山市", center: d.ct, bbox: d.b, geom: d.g,
@@ -236,7 +245,10 @@ function fitScope(instant = false) {
   if (!map || !S.bb) return;
   const d = S.district && S.districts.find((x) => x.name === S.district);
   const b = d ? d.bbox : (S.bb[S.city] || S.bb.all);
-  map.fitBounds([[b[0], b[1]], [b[2], b[3]]], { padding: { top: 28, bottom: 58, left: 32, right: 32 }, duration: instant ? 0 : 620 });
+  const pad = isMobile()
+    ? { top: 64, bottom: 72, left: 16, right: 16 }
+    : { top: 28, bottom: 58, left: 32, right: 32 };
+  map.fitBounds([[b[0], b[1]], [b[2], b[3]]], { padding: pad, duration: instant ? 0 : 620 });
 }
 
 function syncUI() {
@@ -251,6 +263,7 @@ function syncUI() {
 
   $("statStores").textContent = visSto.length;
   $("statSchools").textContent = visSch.length;
+  if ($("mobileStatBadge")) $("mobileStatBadge").textContent = `${visSto.length}店 · ${visSch.length}校`;
   const totalStu = visSch.reduce((a, s) => a + s.students, 0);
   $("statStudents").textContent = fmtStu(totalStu).replace("人", "");
 
@@ -304,7 +317,11 @@ function showInspector(stripe, kicker, title, sub, bodyHtml) {
 
 function selectStore(st, fly = false) {
   S.selStore = st; S.selSchool = null;
-  if (fly && map) map.flyTo({ center: [st.lng, st.lat], zoom: Math.max(map.getZoom(), 13), duration: 600 });
+  if (isMobile()) setDrawerOpen(false);
+  if (fly && map) {
+    const pad = isMobile() ? { top: 64, bottom: Math.round(window.innerHeight * 0.42), left: 12, right: 12 } : { top: 24, bottom: 24, left: 24, right: 24 };
+    map.flyTo({ center: [st.lng, st.lat], zoom: Math.max(map.getZoom(), 13), padding: pad, duration: 600 });
+  }
   const near = S.spatial.schNearStore.get(st.id) || [];
   const act = near.filter((x) => x.distKm <= S.radiusKm && stageOk(x.school.stage));
   const stu = act.reduce((a, x) => a + x.school.students, 0);
@@ -328,7 +345,11 @@ function selectStore(st, fly = false) {
 
 function selectSchool(s, fly = false) {
   S.selSchool = s; S.selStore = null;
-  if (fly && map) map.flyTo({ center: [s.lng, s.lat], zoom: Math.max(map.getZoom(), 13.2), duration: 600 });
+  if (isMobile()) setDrawerOpen(false);
+  if (fly && map) {
+    const pad = isMobile() ? { top: 64, bottom: Math.round(window.innerHeight * 0.42), left: 12, right: 12 } : { top: 24, bottom: 24, left: 24, right: 24 };
+    map.flyTo({ center: [s.lng, s.lat], zoom: Math.max(map.getZoom(), 13.2), padding: pad, duration: 600 });
+  }
   const top3 = (S.spatial.nearBySch.get(s.id) || []).slice(0, 3);
   const col = s.stage === "university" ? "var(--stage-univ)" : (s.stage === "primary" || s.stage === "nine_year") ? "var(--stage-primary)" : (s.stage === "middle" || s.stage === "complete_middle") ? "var(--stage-middle)" : "var(--stage-high)";
   const badge = S.mode === "ops" && s.stage !== "university" ? (s.minDist <= S.radiusKm ? `<span class="stage-pill stage-pill--brand">已在 ${S.radiusKm}km 覆盖内</span>` : `<span class="stage-pill stage-pill--gap">空白学区（超 ${S.radiusKm}km）</span>`) : "";
@@ -371,8 +392,16 @@ function bindMapEvents() {
     if (hovId !== null) { map.setFeatureState({ source: "districts", id: hovId }, { hover: false }); hovId = null; }
   });
   const tip = (layer, fn) => {
-    map.on("mouseenter", layer, (e) => { if (!S.sim && !S.ruler) map.getCanvas().style.cursor = "pointer"; popup.setLngLat(e.features[0].geometry.coordinates.slice()).setHTML(fn(e.features[0].properties)).addTo(map); });
-    map.on("mouseleave", layer, () => { if (!S.sim && !S.ruler) map.getCanvas().style.cursor = ""; popup.remove(); });
+    map.on("mouseenter", layer, (e) => {
+      if (!hasHover()) return;
+      if (!S.sim && !S.ruler) map.getCanvas().style.cursor = "pointer";
+      popup.setLngLat(e.features[0].geometry.coordinates.slice()).setHTML(fn(e.features[0].properties)).addTo(map);
+    });
+    map.on("mouseleave", layer, () => {
+      if (!hasHover()) return;
+      if (!S.sim && !S.ruler) map.getCanvas().style.cursor = "";
+      popup.remove();
+    });
   };
   tip("stores-layer", (p) => `<strong>${p.name}</strong><div style="color:var(--fg-muted);font-size:11px;">红杉树·小红本 · ${p.district}${p.mgr ? ` · 店长 ${p.mgr}` : ""}</div>`);
   tip("schools-points", (p) => `<strong>${p.name}</strong><div style="color:var(--fg-muted);font-size:11px;">${p.sl} · ${p.district} · 约 ${fmtStu(+p.stu)} (${p.basis})</div>`);
@@ -412,7 +441,7 @@ function runSearch() {
   let g = 0, html = "";
   const grp = (lbl, list, rowFn) => { if (!list.length) return; html += `<div class="search-group-label">${lbl}</div>` + list.map((m) => `<button type="button" class="search-item ${g === S.sIdx ? "is-highlighted" : ""}" data-sidx="${g++}">${rowFn(m.i)}</button>`).join(""); };
   grp("小红本英语门店", st, (x) => `<span class="search-item-main"><img src="assets/xhb.webp" alt="" class="sym--store-img" style="height:11px;"/><span class="search-item-name">${x.name}</span></span><span class="search-item-meta">${x.district}${x.manager ? ` · ${x.manager}` : ""}</span>`);
-  grp("宁马大中小学", sc, (x) => `<span class="search-item-main"><span class="sym sym--${x.stage === "university" ? "univ" : (x.stage === "primary" || x.stage === "nine_year") ? "primary" : (x.stage === "middle" || x.stage === "complete_middle") ? "middle" : "high"}"></span><span class="search-item-name">${x.name}</span></span><span class="search-item-meta">${x.stage_label} · ${fmtStuS(x.students)}人</span>`);
+  grp("南京 · 马鞍山大中小学", sc, (x) => `<span class="search-item-main"><span class="sym sym--${x.stage === "university" ? "univ" : (x.stage === "primary" || x.stage === "nine_year") ? "primary" : (x.stage === "middle" || x.stage === "complete_middle") ? "middle" : "high"}"></span><span class="search-item-name">${x.name}</span></span><span class="search-item-meta">${x.stage_label} · ${fmtStuS(x.students)}人</span>`);
   grp("马鞍山社区", cm, (x) => `<span class="search-item-main"><span class="sym sym--comm"></span><span class="search-item-name">${x.name}</span></span><span class="search-item-meta">${x.district}</span>`);
   $("searchDropdown").innerHTML = html || `<div style="padding:12px;font-size:12px;color:var(--fg-muted);text-align:center;">未找到匹配结果</div>`;
   $("searchDropdown").hidden = false;
@@ -421,6 +450,7 @@ function runSearch() {
 function pickSearch(idx) {
   const r = S.sRes[idx]; if (!r) return;
   $("searchDropdown").hidden = true; $("searchInput").blur();
+  if (isMobile()) setDrawerOpen(false);
   if (r.k === "st") { S.layers.stores = true; selectStore(r.i, true); }
   else if (r.k === "sc") { Object.assign(S.layers, { primary: true, middle: true, high: true, university: true }); selectSchool(r.i, true); }
   else { S.layers.communities = true; map?.flyTo({ center: [r.i.lng, r.i.lat], zoom: 13.8, duration: 600 }); }
@@ -433,7 +463,7 @@ function exportOpts(scale) {
   return {
     ratio: S.exRatio, scale, frame: S.exFrame, theme: S.theme,
     title: $("exportTitleInput").value.trim() || S.title, subtitle: S.sub,
-    stats: { stores: visSto.length, schools: visSch.length, students: visSch.reduce((a, s) => a + s.students, 0), scope: S.district || (S.city === "all" ? "宁马双城 17 区县" : S.city) },
+    stats: { stores: visSto.length, schools: visSch.length, students: visSch.reduce((a, s) => a + s.students, 0), scope: S.district || (S.city === "all" ? "南京 · 马鞍山 17 区县" : S.city) },
     flags: { univ: S.layers.university, comm: S.layers.communities, gap: S.mode === "ops" && S.gaps },
   };
 }
@@ -464,7 +494,16 @@ function bindUI() {
   $("modeOpsBtn").onclick = () => setMode("ops");
   $("modeShowcaseBtn").onclick = () => setMode("showcase");
   $("themeToggleBtn").onclick = () => setTheme(S.theme === "light" ? "dark" : "light");
-  $("sidebarToggleBtn").onclick = () => { $("sidebar").classList.toggle("is-collapsed"); setTimeout(() => map?.resize(), 230); };
+  $("sidebarToggleBtn").onclick = () => setDrawerOpen($("sidebar").classList.contains("is-collapsed"));
+  if ($("mobileMenuBtn")) $("mobileMenuBtn").onclick = () => setDrawerOpen(true);
+  if ($("mobileSearchBtn")) $("mobileSearchBtn").onclick = () => { setDrawerOpen(true); setTimeout(() => $("searchInput").focus(), 220); };
+  if ($("mobileDrawerCloseBtn")) $("mobileDrawerCloseBtn").onclick = () => setDrawerOpen(false);
+  if ($("drawerBackdrop")) $("drawerBackdrop").onclick = () => setDrawerOpen(false);
+  if (isMobile()) setDrawerOpen(false);
+  window.addEventListener("resize", () => {
+    if (!isMobile() && $("drawerBackdrop")) $("drawerBackdrop").hidden = true;
+    map?.resize();
+  });
 
   $("citySwitch").onclick = (e) => {
     const b = e.target.closest(".city-btn"); if (!b) return;
@@ -487,7 +526,7 @@ function bindUI() {
   };
   $("allRingsToggle").onchange = () => { S.allRings = $("allRingsToggle").checked; updateOverlays(); };
   $("gapHighlightToggle").onchange = () => { S.gaps = $("gapHighlightToggle").checked; syncUI(); };
-  $("simSiteBtn").onclick = () => { if (S.sim) return exitTools(); exitTools(); S.sim = true; $("simSiteBtn").classList.add("is-active"); $("simSiteBtnText").textContent = "模拟选址中 · 点击地图落点"; $("stageBannerText").textContent = "模拟选址：点击地图放置候选新店，实时测算生源与防重叠"; $("stageBanner").hidden = false; map.getCanvas().style.cursor = "crosshair"; };
+  $("simSiteBtn").onclick = () => { if (S.sim) return exitTools(); exitTools(); S.sim = true; $("simSiteBtn").classList.add("is-active"); $("simSiteBtnText").textContent = "模拟选址中 · 点击地图落点"; $("stageBannerText").textContent = "模拟选址：点击地图放置候选新店，实时测算生源与防重叠"; $("stageBanner").hidden = false; if (isMobile()) setDrawerOpen(false); map.getCanvas().style.cursor = "crosshair"; };
   $("rulerBtn").onclick = () => { if (S.ruler) return exitTools(); exitTools(); S.ruler = true; $("rulerBtn").classList.add("is-active"); $("stageBannerText").textContent = "两点测距：请依次点击起点 A 与终点 B"; $("stageBanner").hidden = false; map.getCanvas().style.cursor = "crosshair"; };
   $("stageBannerClearBtn").onclick = exitTools;
   $("clearDistrictBtn").onclick = $("showcaseAllCityBtn").onclick = () => { S.district = ""; fitScope(); syncUI(); };
@@ -497,7 +536,7 @@ function bindUI() {
   $("resetViewBtn").onclick = () => fitScope();
 
   // Delegated listeners (zero per-row listener churn!)
-  $("districtTableBody").onclick = (e) => { const tr = e.target.closest(".district-row"); if (tr) { S.district = S.district === tr.dataset.dist ? "" : tr.dataset.dist; fitScope(); syncUI(); } };
+  $("districtTableBody").onclick = (e) => { const tr = e.target.closest(".district-row"); if (tr) { S.district = S.district === tr.dataset.dist ? "" : tr.dataset.dist; if (isMobile()) setDrawerOpen(false); fitScope(); syncUI(); } };
   $("showcaseCampusList").onclick = (e) => { const b = e.target.closest("[data-sid]"); if (b) { const st = S.stores.find((x) => x.id === b.dataset.sid); if (st) selectStore(st, true); } };
   $("inspectorBody").onclick = (e) => {
     const sch = e.target.closest("[data-sch]"), sto = e.target.closest("[data-sto]"), del = e.target.closest("[data-del]");
@@ -529,7 +568,7 @@ function bindUI() {
   $("exportRefreshBtn").onclick = refreshExport;
   $("exportDownloadBtn").onclick = () => {
     const c = composePoster(map, exportOpts(S.exScale)), a = document.createElement("a");
-    a.download = `小红本英语_宁马双城图谱_${S.exRatio}_${S.exScale}x.png`; a.href = c.toDataURL("image/png"); a.click();
+    a.download = `小红本英语_南京马鞍山分布图_${S.exRatio}_${S.exScale}x.png`; a.href = c.toDataURL("image/png"); a.click();
     $("exportStatus").textContent = `已导出 ${c.width} × ${c.height} px 高清图`;
   };
 
@@ -549,7 +588,7 @@ map = new maplibregl.Map({
   preserveDrawingBuffer: true, fadeDuration: 0, attributionControl: false,
 });
 map.addControl(new maplibregl.ScaleControl({ maxWidth: 110, unit: "metric" }), "bottom-left");
-map.addControl(new maplibregl.AttributionControl({ compact: true, customAttribution: "红杉树·小红本 · 宁马双城标准行政图谱" }), "bottom-right");
+map.addControl(new maplibregl.AttributionControl({ compact: true, customAttribution: "红杉树·小红本 · 南京·马鞍山校区与院校分布图" }), "bottom-right");
 const scEl = document.querySelector(".maplibregl-ctrl-bottom-left");
 if (scEl) { scEl.style.bottom = "50px"; scEl.style.left = "4px"; }
 popup = new maplibregl.Popup({ closeButton: false, closeOnClick: false, offset: 14 });

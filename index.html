@@ -2,8 +2,9 @@
 <html lang="zh-CN" data-theme="light" data-mode="ops">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>红杉树 · 小红本英语 · 宁马双城大中小学与校区战略图谱</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, viewport-fit=cover" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <title>红杉树 · 小红本英语 · 南京·马鞍山校区与院校分布图</title>
   <meta name="theme-color" content="#FAF9F5" />
   <link rel="preload" href="data/atlas.json.gz" as="fetch" crossorigin />
   <link rel="preload" href="data/stores.csv" as="fetch" crossorigin />
@@ -22,7 +23,7 @@
       <img src="assets/xhb.webp" alt="红杉树 · 小红本" class="brand-logo-img" id="brandLogoImg" />
       <div class="brand-text">
         <span class="brand-divider"></span>
-        <span class="brand-subtitle">宁马双城大中小学与校区战略图谱</span>
+        <span class="brand-subtitle">南京 · 马鞍山 校区与院校分布图</span>
       </div>
     </div>
     <div class="masthead-controls">
@@ -30,16 +31,21 @@
         <button type="button" class="mode-btn is-active" id="modeOpsBtn">运营分析</button>
         <button type="button" class="mode-btn" id="modeShowcaseBtn">对外展示</button>
       </div>
-      <button type="button" class="masthead-action masthead-action--primary" id="openExportBtn">↓ 导出高清图</button>
+      <button type="button" class="masthead-action masthead-action--primary" id="openExportBtn"><span class="export-btn-full">↓ 导出高清图</span><span class="export-btn-short">↓ 导图</span></button>
       <button type="button" class="masthead-theme-btn" id="themeToggleBtn" title="切换深浅色 (D)">暗室</button>
     </div>
   </header>
 
   <div class="workspace">
+    <div class="drawer-backdrop" id="drawerBackdrop" hidden></div>
     <aside class="sidebar" id="sidebar">
+      <div class="mobile-drawer-head">
+        <span class="mobile-drawer-title">筛选与数据面板</span>
+        <button type="button" class="inspector-close" id="mobileDrawerCloseBtn" aria-label="收起面板">×</button>
+      </div>
       <div class="sidebar-scroll">
         <div class="city-switch" id="citySwitch">
-          <button type="button" class="city-btn is-active" data-city="all">宁马双城</button>
+          <button type="button" class="city-btn is-active" data-city="all">全部区域</button>
           <button type="button" class="city-btn" data-city="南京市">南京市 (22)</button>
           <button type="button" class="city-btn" data-city="马鞍山市">马鞍山 (54)</button>
         </div>
@@ -87,12 +93,12 @@
         </section>
 
         <section class="panel-section ops-only">
-          <div class="section-head"><span class="section-title">宁马 17 区县生源与覆盖索引</span><button type="button" class="section-link" id="clearDistrictBtn" hidden>全城视野</button></div>
+          <div class="section-head"><span class="section-title">南京 · 马鞍山 17 区县生源与覆盖索引</span><button type="button" class="section-link" id="clearDistrictBtn" hidden>全城视野</button></div>
           <table class="district-table"><thead><tr><th>区县</th><th class="num">门店</th><th class="num">院校</th><th class="num">生源</th><th class="num">覆盖</th></tr></thead><tbody id="districtTableBody"></tbody></table>
         </section>
 
         <section class="panel-section showcase-only">
-          <div class="section-head"><span class="section-title">小红本英语 · 宁马校区名录</span><button type="button" class="section-link" id="showcaseAllCityBtn" hidden>全城视野</button></div>
+          <div class="section-head"><span class="section-title">小红本英语 · 南京马鞍山校区名录</span><button type="button" class="section-link" id="showcaseAllCityBtn" hidden>全城视野</button></div>
           <div class="campus-list" id="showcaseCampusList"></div>
         </section>
       </div>
@@ -100,11 +106,20 @@
 
     <main class="map-stage">
       <div id="map"></div>
+      <div class="mobile-top-bar" id="mobileTopBar">
+        <button type="button" class="mobile-pill-btn" id="mobileMenuBtn">☰ 筛查</button>
+        <button type="button" class="mobile-search-trigger" id="mobileSearchBtn">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" style="color:var(--fg-muted);flex-shrink:0"><circle cx="7.2" cy="7.2" r="5" stroke="currentColor" stroke-width="1.5"/><path d="M11 11l3.2 3.2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+          <span>搜学校 / 门店 / 店长…</span>
+          <span class="mobile-search-stat" id="mobileStatBadge">76店 · 858校</span>
+        </button>
+      </div>
       <button type="button" class="map-sidebar-toggle" id="sidebarToggleBtn" title="展开/收起侧栏">☰</button>
-      <div class="stage-banner" id="stageBanner" hidden><span id="stageBannerText"></span><button type="button" class="stage-banner-btn" id="stageBannerClearBtn">退出 (Esc)</button></div>
+      <div class="stage-banner" id="stageBanner" hidden><span id="stageBannerText"></span><button type="button" class="stage-banner-btn" id="stageBannerClearBtn">退出</button></div>
 
       <section class="inspector" id="inspector" hidden>
         <div class="inspector-stripe" id="inspectorStripe"></div>
+        <div class="inspector-handle" aria-hidden="true"></div>
         <div class="inspector-head">
           <div style="min-width:0"><div class="inspector-kicker" id="inspectorKicker"></div><h2 class="inspector-title" id="inspectorTitle"></h2><div class="inspector-sub" id="inspectorSub"></div></div>
           <button type="button" class="inspector-close" id="inspectorCloseBtn">×</button>
