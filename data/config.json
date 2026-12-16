@@ -1,0 +1,33 @@
+{
+  "brand_name": "红杉树 · 小红本英语",
+  "brand_en": "XIAOHONGBEN ENGLISH",
+  "atlas_title": "小红本英语 · 宁马双城大中小学与校区战略图谱",
+  "atlas_subtitle": "NANJING & MA'ANSHAN K-16 SCHOOLS, COMMUNITIES & 76 CAMPUSES",
+  "bboxes": {
+    "all": [
+      117.89612,
+      31.2302,
+      119.23638,
+      32.61641
+    ],
+    "南京市": [
+      118.35793,
+      31.2302,
+      119.23638,
+      32.61641
+    ],
+    "马鞍山市": [
+      117.89612,
+      31.29288,
+      118.8813,
+      32.05998
+    ]
+  },
+  "default_radii_km": [
+    1,
+    2,
+    3
+  ],
+  "default_gap_km": 3,
+  "colophon": "红杉树 · 小红本英语 · 宁马双城教研选址图谱 · WGS-84"
+}
